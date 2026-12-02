@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity 外部插件管理器</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 17 12 22 22 17"></polyline>
+            <polyline points="2 12 12 17 22 12"></polyline>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Antigravity</div>
+          <div class="brand-sub">外部插件管理器</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="dashboard">
+          <span class="nav-dot"></span>总览面板
+        </button>
+        <button class="nav-item" data-tab="plugins">
+          <span class="nav-dot"></span>插件与 GitHub 导入
+          <span id="nav-updates-badge" class="badge badge-warn hidden">0</span>
+        </button>
+        <button class="nav-item" data-tab="installed">
+          <span class="nav-dot"></span>已装原生插件
+          <span id="nav-installed-count" class="badge badge-muted">0</span>
+        </button>
+        <button class="nav-item" data-tab="rules">
+          <span class="nav-dot"></span>规则预设管理
+        </button>
+        <button class="nav-item" data-tab="repair">
+          <span class="nav-dot"></span>一键修复与重启
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-dot"></span>设置与运行日志
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="env-mini" id="sidebar-client-status">检测客户端中...</div>
+        <div class="sidebar-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-theme-toggle" title="切换明暗主题">切换主题</button>
+          <button class="btn btn-ghost btn-sm" id="btn-refresh-all" title="重新扫描本地状态">刷新状态</button>
+        </div>
+        <div class="version-line" id="app-version-label">v1.1.0</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <main class="content-scroll">
+
+        <!-- TAB 1: DASHBOARD -->
+        <section class="tab-panel active" id="tab-dashboard">
+          <header class="page-header">
+            <div>
+              <h1>总览面板</h1>
+              <p class="subtitle">通用 Antigravity 外部插件与脚本管理器，内置代理与汉化修复，支持外部 JSON 推荐清单与任意 GitHub 仓库导入。</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary" id="dash-check-updates">检查全部更新</button>
+              <button class="btn btn-primary" id="dash-quick-repair">前往一键修复</button>
+            </div>
+          </header>
+
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Antigravity 客户端</div>
+              <div class="stat-value" id="stat-client-ver">--</div>
+              <div class="stat-meta" id="stat-client-run">正在检测...</div>
+              <div class="stat-btns">
+                <button class="btn btn-ghost btn-xs" id="btn-launch-agy">启动客户端</button>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-label">本地 SOCKS5 代理</div>
+              <div class="stat-value" id="stat-proxy-port">--</div>
+              <div class="stat-meta" id="stat-proxy-meta">自动探测中...</div>
+              <div class="stat-btns">
+                <button class="btn btn-ghost btn-xs" id="btn-probe-proxy">重新探测代理</button>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-label">中文汉化状态</div>
+              <div class="stat-value" id="stat-cn-status">--</div>
+              <div class="stat-meta" id="stat-cn-meta">--</div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-label">已安装原生插件</div>
+              <div class="stat-value" id="stat-plugins-count">0</div>
+              <div class="stat-meta" id="stat-updates-meta">点击“检查全部更新”获取远端版本</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>快捷操作</h2>
+            </div>
+            <div class="quick-grid">
+              <div class="quick-tile" data-jump="plugins">
+                <div class="quick-title">GitHub 导入 &amp; 外部 JSON 清单</div>
+                <div class="quick-desc">粘贴任意 GitHub 仓库/文件链接，或导入社区 JSON 插件清单，勾选安装插件、Skill、规则或脚本。</div>
+              </div>
+              <div class="quick-tile" data-jump="repair">
+                <div class="quick-title">客户端更新后一键修复</div>
+                <div class="quick-desc">按需部署代理 DLL 与匹配版本中文汉化，自动备份并重启客户端，保护个人规则不被修改。</div>
+              </div>
+              <div class="quick-tile" data-jump="rules">
+                <div class="quick-title">安全管理 GEMINI.md 规则</div>
+                <div class="quick-desc">导入你自己的本地或 GitHub 规则文件，全局/项目事务化切换，每次变更自动 SHA256 备份与回滚。</div>
+              </div>
+              <div class="quick-tile" data-jump="installed">
+                <div class="quick-title">管理已安装的原生插件</div>
+                <div class="quick-desc">扫描 <code>~/.gemini/config/plugins</code> 中全部插件结构，支持打开目录与安全卸载外部插件。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>运行环境检测</h2>
+              <span class="hint">普通用户下载 GitHub 插件、规则和外部 JSON 清单无需安装 Git 或 Python</span>
+            </div>
+            <div class="env-grid" id="dash-env-grid"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: PLUGINS & GITHUB IMPORTER -->
+        <section class="tab-panel" id="tab-plugins">
+          <header class="page-header">
+            <div>
+              <h1>插件中心与 GitHub 导入</h1>
+              <p class="subtitle">管理内置代理与汉化补丁，导入外部 JSON 推荐清单，或直接粘贴任意 GitHub 链接解析安装。</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary" id="btn-check-all-updates">检查全部更新</button>
+              <button class="btn btn-primary" id="btn-install-selected">安装 / 更新已勾选项</button>
+            </div>
+          </header>
+
+          <!-- GitHub Importer Card -->
+          <div class="card accent-card">
+            <div class="card-header">
+              <h2>从 GitHub 下载外部插件 / 脚本 / 规则</h2>
+              <span class="hint">支持完整 URL、owner/repo、分支子目录或单个文件链接，免 Git 直接下载</span>
+            </div>
+            <div class="input-row">
+              <input
+                type="text"
+                id="github-url-input"
+                class="text-input"
+                placeholder="例如：https://github.com/owner/repo 或 owner/repo"
+              />
+              <button class="btn btn-primary" id="btn-inspect-github">解析仓库</button>
+            </div>
+            <div id="github-inspect-panel" class="inspect-panel hidden"></div>
+          </div>
+
+          <!-- External JSON Plugin Catalog Feeds -->
+          <div class="card">
+            <div class="card-header">
+              <h2>外部 JSON 推荐插件清单</h2>
+              <span class="hint">支持订阅远端 JSON / GitHub Raw 链接，或导入本地 .json 清单文件</span>
+            </div>
+            <div class="input-row" style="margin-bottom:12px">
+              <input
+                type="text"
+                id="feed-url-input"
+                class="text-input"
+                placeholder="粘贴 JSON 清单 URL（支持 GitHub blob/raw 链接），例如 https://.../catalog.json"
+              />
+              <button class="btn btn-primary" id="btn-import-feed-url">导入 URL 清单</button>
+              <button class="btn btn-secondary" id="btn-import-feed-local">导入本地 JSON</button>
+            </div>
+            <div id="feeds-container" class="plugin-list"></div>
+          </div>
+
+          <!-- Built-in Core Patches (Proxy & Localization only) -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title-row">
+                <h2>内置核心客户端补丁（代理 / 汉化）</h2>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-select-all-builtin" checked /> 全选
+                </label>
+              </div>
+              <span class="hint">下载更新后，请在“一键修复与重启”页面部署到 Antigravity 客户端生效</span>
+            </div>
+            <div id="builtin-plugin-list" class="plugin-list"></div>
+          </div>
+
+          <!-- Custom Imported GitHub Repos -->
+          <div class="card">
+            <div class="card-header">
+              <h2>我已安装的 GitHub 插件与脚本</h2>
+              <button class="btn btn-ghost btn-sm" id="btn-open-scripts-dir">打开脚本目录</button>
+            </div>
+            <div id="custom-plugin-list" class="plugin-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 3: INSTALLED NATIVE PLUGINS -->
+        <section class="tab-panel" id="tab-installed">
+          <header class="page-header">
+            <div>
+              <h1>已安装的原生插件</h1>
+              <p class="subtitle">实时扫描 Antigravity 插件目录（<code>~/.gemini/config/plugins</code>）。首次安装的新插件请在 Antigravity 的 Plugins 面板中启用。</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary" id="btn-open-plugins-dir">打开插件目录</button>
+              <button class="btn btn-ghost" id="btn-rescan-installed">重新扫描</button>
+            </div>
+          </header>
+
+          <div id="installed-plugin-grid" class="installed-grid"></div>
+        </section>
+
+        <!-- TAB 4: RULES MANAGER -->
+        <section class="tab-panel" id="tab-rules">
+          <header class="page-header">
+            <div>
+              <h1>规则预设管理（GEMINI.md）</h1>
+              <p class="subtitle">纯净事务化规则管理器：不预置第三方规则，由你自由导入本地或 GitHub 上的 <code>.md</code> 文件，每次切换自动做 SHA256 快照备份。</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary" id="btn-import-local-rule">导入本地 .md 规则</button>
+              <button class="btn btn-ghost" id="btn-refresh-rules">刷新规则状态</button>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="scope-bar">
+              <div class="segmented">
+                <button class="seg-btn active" data-scope="Global">全局规则 (~/.gemini/GEMINI.md)</button>
+                <button class="seg-btn" data-scope="Project">项目规则 (&lt;项目&gt;/GEMINI.md)</button>
+              </div>
+              <div id="project-path-bar" class="input-row hidden">
+                <input type="text" id="rule-project-path" class="text-input" placeholder="请选择或粘贴项目根目录完整路径..." />
+                <button class="btn btn-secondary" id="btn-pick-project">浏览目录</button>
+                <button class="btn btn-primary" id="btn-load-project-rule">加载</button>
+              </div>
+            </div>
+
+            <div id="rule-status-box" class="status-box">正在读取规则状态...</div>
+            <div id="rule-warnings-box" class="warnings-box hidden"></div>
+
+            <div class="rule-toolbar">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-rule-replace" />
+                允许整份覆盖已有个人自定义规则（覆盖前仍会自动备份）
+              </label>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btn-rule-default">恢复默认</button>
+                <button class="btn btn-secondary btn-sm" id="btn-rule-restore-last">回滚上次切换</button>
+                <button class="btn btn-ghost btn-sm" id="btn-rule-restore-orig">恢复首次备份</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>已导入的规则预设</h2>
+              <span class="hint">可点右上角“导入本地 .md 规则”，或在“插件与 GitHub 导入”中直接解析 GitHub 上的 .md 文件</span>
+            </div>
+            <div id="rule-presets-list" class="plugin-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5: REPAIR & RESTART -->
+        <section class="tab-panel" id="tab-repair">
+          <header class="page-header">
+            <div>
+              <h1>一键修复与重启客户端</h1>
+              <p class="subtitle">Antigravity 客户端更新后，按勾选重新部署代理 DLL 与中文汉化。操作前自动备份 <code>app.asar</code>、<code>version.dll</code> 与配置文件，不触碰个人规则。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>选择本次修复部署的组件</h2>
+            </div>
+            <div class="repair-options">
+              <label class="check-card">
+                <input type="checkbox" class="repair-comp" value="proxy" checked />
+                <div>
+                  <div class="check-title">代理补丁（version.dll + config.json）</div>
+                  <div class="check-desc">自动验证可用 SOCKS5 端口并部署最新代理 DLL，写后校验 SHA256。</div>
+                </div>
+              </label>
+              <label class="check-card">
+                <input type="checkbox" class="repair-comp" value="localization" checked />
+                <div>
+                  <div class="check-title">中文汉化（app.asar）</div>
+                  <div class="check-desc">仅当本地预制汉化包与客户端版本完全一致时才部署，不匹配自动跳过防白屏。</div>
+                </div>
+              </label>
+            </div>
+
+            <div class="repair-flags">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-repair-update-first" /> 修复前先从 GitHub 拉取所选组件最新版本
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-repair-cdp" checked /> 重启客户端时附带本机回环 CDP 调试参数（仅限 127.0.0.1）
+              </label>
+            </div>
+
+            <div class="action-bar">
+              <button class="btn btn-secondary" id="btn-repair-check">仅预检（不关闭客户端）</button>
+              <button class="btn btn-primary" id="btn-repair-run">执行修复并重启 Antigravity</button>
+              <button class="btn btn-danger-outline" id="btn-restore-clean-asar">还原纯净原版 app.asar</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>历史修复备份</h2>
+              <button class="btn btn-ghost btn-sm" id="btn-open-backups-dir">打开备份目录</button>
+            </div>
+            <div id="backups-list" class="simple-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 6: SETTINGS & LOGS -->
+        <section class="tab-panel" id="tab-settings">
+          <header class="page-header">
+            <div>
+              <h1>设置与运行日志</h1>
+              <p class="subtitle">自定义代理方式、GitHub Token 与客户端路径；所有操作均有实时日志与本地持久化记录。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>网络代理与 GitHub 访问</h2>
+            </div>
+            <div class="form-grid">
+              <label class="form-field">
+                <span>代理模式</span>
+                <select id="set-proxy-mode" class="text-input">
+                  <option value="auto">自动探测本机代理（推荐）</option>
+                  <option value="custom">自定义代理地址</option>
+                  <option value="none">直连（不使用代理）</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>自定义代理地址（如 socks5h://127.0.0.1:7890 或 http://127.0.0.1:7890）</span>
+                <input type="text" id="set-custom-proxy" class="text-input" placeholder="socks5h://127.0.0.1:7890" />
+              </label>
+              <label class="form-field">
+                <span>客户端代理优先 SOCKS5 端口（0 表示自动探测）</span>
+                <input type="number" id="set-preferred-port" class="text-input" min="0" max="65535" value="0" />
+              </label>
+              <label class="form-field">
+                <span>GitHub Personal Access Token（可选，用于解除匿名 60次/小时 API 限流）</span>
+                <input type="password" id="set-github-token" class="text-input" placeholder="ghp_...（可留空）" />
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>路径配置（留空则自动使用默认路径）</h2>
+            </div>
+            <div class="form-grid">
+              <div class="form-field full-span">
+                <span>Antigravity 安装目录</span>
+                <div class="input-row">
+                  <input type="text" id="set-agy-dir" class="text-input" placeholder="默认：%LOCALAPPDATA%\Programs\antigravity" />
+                  <button class="btn btn-secondary btn-sm pick-path-btn" data-target="set-agy-dir">浏览</button>
+                </div>
+              </div>
+              <div class="form-field full-span">
+                <span>Antigravity 插件目录</span>
+                <div class="input-row">
+                  <input type="text" id="set-plugins-dir" class="text-input" placeholder="默认：%USERPROFILE%\.gemini\config\plugins" />
+                  <button class="btn btn-secondary btn-sm pick-path-btn" data-target="set-plugins-dir">浏览</button>
+                </div>
+              </div>
+              <div class="form-field full-span">
+                <span>补丁缓存目录（Scratch）</span>
+                <div class="input-row">
+                  <input type="text" id="set-scratch-dir" class="text-input" placeholder="默认：%USERPROFILE%\.gemini\antigravity\scratch" />
+                  <button class="btn btn-secondary btn-sm pick-path-btn" data-target="set-scratch-dir">浏览</button>
+                </div>
+              </div>
+            </div>
+            <div class="action-bar">
+              <button class="btn btn-primary" id="btn-save-settings">保存设置</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>完整运行日志</h2>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" id="btn-open-logs-dir">打开日志目录</button>
+                <button class="btn btn-ghost btn-sm" id="btn-clear-logs">清空界面日志</button>
+              </div>
+            </div>
+            <pre id="full-log-view" class="log-console"></pre>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- Bottom Live Activity Drawer -->
+      <footer class="activity-bar" id="activity-bar">
+        <div class="activity-header" id="activity-toggle">
+          <div class="activity-left">
+            <span class="status-dot idle" id="activity-dot"></span>
+            <span id="activity-text">就绪</span>
+          </div>
+          <div class="activity-right">
+            <span class="hint" id="activity-hint">点击展开实时日志</span>
+          </div>
+        </div>
+        <pre class="activity-logs hidden" id="drawer-log-view"></pre>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3 id="modal-title">确认操作</h3>
+      <p id="modal-message"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="modal-cancel">取消</button>
+        <button class="btn btn-primary" id="modal-confirm">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bind GitHub Repo Modal -->
+  <div id="bind-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3>绑定 GitHub 仓库</h3>
+      <p id="bind-modal-sub" style="margin-bottom:10px"></p>
+      <div id="bind-modal-warn" class="warnings-box hidden" style="margin-bottom:10px"></div>
+      <div class="bind-form">
+        <label class="form-field">
+          <span>GitHub 仓库地址（支持 owner/repo、仓库 URL 或 tree 子目录链接）</span>
+          <input type="text" id="bind-repo-input" class="text-input" placeholder="例如：Lumidarin/agy-capsule 或 https://github.com/owner/repo" />
+          <small id="bind-prefill-hint" class="hint hidden"></small>
+        </label>
+        <div class="form-grid">
+          <label class="form-field">
+            <span>分支（留空自动读取默认分支）</span>
+            <input type="text" id="bind-branch-input" class="text-input" placeholder="main" />
+          </label>
+          <label class="form-field">
+            <span>仓内插件子目录（可选，留空表示根目录）</span>
+            <input type="text" id="bind-relpath-input" class="text-input" placeholder="例如：agy-capsule" />
+          </label>
+        </div>
+        <label class="checkbox-inline" style="margin-top:4px">
+          <input type="checkbox" id="bind-mark-latest" checked />
+          将当前本机已装版本视为已是最新（后续有新提交时提醒更新）
+        </label>
+      </div>
+      <div class="modal-actions" style="margin-top:16px">
+        <button class="btn btn-danger-outline hidden" id="bind-modal-unbind" style="margin-right:auto">解除绑定</button>
+        <button class="btn btn-ghost" id="bind-modal-cancel">取消</button>
+        <button class="btn btn-primary" id="bind-modal-save">校验并保存绑定</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script src="app.js"></script>
+</body>
+</html>

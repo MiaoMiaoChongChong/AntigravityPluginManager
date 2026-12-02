@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "community-example",
+  "name": "社区外部插件推荐清单（示例）",
+  "description": "可通过 URL 订阅或本地导入到 Antigravity 外部插件管理器，按需选择安装。",
+  "plugins": [
+    {
+      "id": "agy-capsule",
+      "name": "用量 / TPS 底栏胶囊 (agy-capsule)",
+      "repo": "Lumidarin/agy-capsule",
+      "branch": "main",
+      "path": "agy-capsule",
+      "target_name": "agy-capsule",
+      "kind": "native_plugin",
+      "author": "Lumidarin",
+      "description": "实时监控上下文窗口占用、Token 速率（TPS）与自动压缩状态的 Antigravity 原生插件。",
+      "tags": ["原生插件", "用量监控"]
+    },
+    {
+      "id": "agy-pet",
+      "name": "AGY 桌面宠物 (antigravity-pet)",
+      "repo": "Gengetau/antigravity-pet",
+      "branch": "main",
+      "kind": "auto",
+      "author": "Gengetau",
+      "description": "支持多形态与多语言陪伴、上下文及限额 HUD 的 Antigravity 桌面宠物插件。",
+      "tags": ["原生插件", "桌宠"]
+    }
+  ]
+}
