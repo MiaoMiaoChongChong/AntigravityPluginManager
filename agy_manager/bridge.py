@@ -19,7 +19,7 @@ from .catalog import (
     save_settings,
     scan_installed_plugins,
 )
-from .github_client import GitHubClient
+from .github_client import GitHubClient, mask_github_token, sanitize_github_token
 from .installer import (
     bind_installed_plugin_to_github,
     check_plugin_updates,
@@ -36,6 +36,7 @@ from .installer import (
     unbind_installed_plugin,
     uninstall_item,
     update_custom_item,
+    update_custom_items_batch,
 )
 from .paths import (
     find_git_exe,
@@ -154,7 +155,7 @@ class ManagerApi:
             self._logs.clear()
         return {"ok": True}
 
-    def _make_github_client(self) -> tuple[Any, dict[str, Any], GitHubClient]:
+    def _make_github_client(self, token_override: Optional[str] = None) -> tuple[Any, dict[str, Any], GitHubClient]:
         paths, settings = resolve_effective_paths()
         if settings.get("proxy_mode") == "auto" and self._detected_socks_port is None:
             pref = int(settings.get("preferred_socks_port") or 0)
@@ -164,7 +165,8 @@ class ManagerApi:
             custom_proxy=settings.get("custom_proxy", ""),
             detected_port=self._detected_socks_port,
         )
-        gh = GitHubClient(session, token=settings.get("github_token", ""))
+        raw_token = settings.get("github_token", "") if token_override is None else token_override
+        gh = GitHubClient(session, token=raw_token)
         return paths, settings, gh
 
     # ---- Overview & Environment ----
@@ -253,10 +255,45 @@ class ManagerApi:
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         paths, _ = resolve_effective_paths()
-        saved = save_settings(paths, updates or {})
+        clean_updates = dict(updates or {})
+        if "github_token" in clean_updates:
+            clean_updates["github_token"] = sanitize_github_token(str(clean_updates.get("github_token") or ""))
+        saved = save_settings(paths, clean_updates)
         self._detected_socks_port = None
-        self._append_log("[设置] 配置已保存。", "success")
+        if "github_token" in clean_updates:
+            masked = mask_github_token(saved.get("github_token", ""))
+            if masked:
+                self._append_log(f"[设置] 配置已保存（已启用 GitHub Token：{masked}）。", "success")
+            else:
+                self._append_log("[设置] 配置已保存（GitHub Token 为空，使用公开免配额与匿名模式）。", "success")
+        else:
+            self._append_log("[设置] 配置已保存。", "success")
         return {"ok": True, "settings": saved}
+
+    def test_github_token(self, token_override: Optional[str] = None) -> dict[str, Any]:
+        """Validate GitHub connectivity and current/entered Token quota."""
+        try:
+            _, _, gh = self._make_github_client(token_override=token_override)
+            res = gh.check_rate_limit()
+            if res.get("ok"):
+                if res.get("authenticated"):
+                    who = f"账号 {res['login']}，" if res.get("login") else ""
+                    self._append_log(
+                        f"[GitHub] Token 验证通过（{who}REST API 配额 {res['remaining']}/{res['limit']}，重置于 {res['reset_at'] or '未知'}）。",
+                        "success",
+                    )
+                else:
+                    self._append_log(
+                        f"[GitHub] 当前为匿名模式（REST API 配额 {res['remaining']}/{res['limit']}，分支更新检查已自动走免配额通道）。",
+                        "info",
+                    )
+            else:
+                self._append_log(f"[GitHub] Token 验证失败：{res.get('error')}", "error")
+            return res
+        except Exception as exc:
+            msg = f"连接 GitHub 失败：{exc}"
+            self._append_log(f"[GitHub] {msg}", "error")
+            return {"ok": False, "error": msg}
 
     # ---- Plugin Center, External JSON Feeds & GitHub Importer ----
 
@@ -267,7 +304,7 @@ class ManagerApi:
 
         return self._start_task("检查 GitHub 插件更新", _run)
 
-    def install_selected_plugins(self, ids: list[str]) -> dict[str, Any]:
+    def install_selected_plugins(self, ids: list[str], force: bool = False) -> dict[str, Any]:
         chosen = list(ids or [])
         if not chosen:
             return {"ok": False, "error": "请先勾选至少一个插件。"}
@@ -277,16 +314,20 @@ class ManagerApi:
             reg = load_registry(paths)
             custom_ids = {c.get("id") for c in reg.get("custom", [])}
             results = []
+            custom_batch: list[str] = []
             for item_id in chosen:
                 if item_id in ("proxy", "localization"):
-                    results.append(install_or_update_builtin(paths, gh, item_id, log=self._append_log))
+                    results.append(install_or_update_builtin(paths, gh, item_id, force=bool(force), log=self._append_log))
                 elif item_id in custom_ids:
-                    results.append(update_custom_item(paths, gh, item_id, log=self._append_log))
+                    custom_batch.append(item_id)
                 else:
                     self._append_log(f"[跳过] 未知插件 ID：{item_id}", "warn")
+            if custom_batch:
+                results.extend(update_custom_items_batch(paths, gh, custom_batch, force=bool(force), log=self._append_log))
             return results
 
-        return self._start_task(f"安装/更新 {len(chosen)} 个组件", _run)
+        action_label = "重装" if force else "安装/更新"
+        return self._start_task(f"{action_label} {len(chosen)} 个组件", _run)
 
     def import_feed_url(self, url: str) -> dict[str, Any]:
         raw = (url or "").strip()
@@ -541,7 +582,7 @@ class ManagerApi:
                 check_only=bool(check_only),
                 enable_cdp=bool(enable_cdp),
                 manual_socks_port=pref_port,
-                gh=gh if update_first else None,
+                gh=gh,
                 log=self._append_log,
             )
 

@@ -219,20 +219,137 @@ def write_json(path: Path, obj: Any) -> None:
     atomic_write_bytes(path, payload)
 
 
-def safe_rmtree(path: Path) -> None:
+def safe_rmtree(path: Path, *, ignore_errors: bool = False) -> None:
     """Remove directory tree safely after verifying it is not a symlink/junction."""
     target = assert_plain_path(path)
     if not target.exists():
         return
 
-    def _on_rm_error(func, p, _exc_info):
+    def _on_rm_error(func, p, exc_info):
         try:
             os.chmod(p, stat.S_IWRITE)
             func(p)
         except OSError:
-            pass
+            if not ignore_errors:
+                raise
 
     shutil.rmtree(target, onerror=_on_rm_error)
+
+
+def _sync_directory_in_place(
+    src_dir: Path,
+    dest_dir: Path,
+    *,
+    preserve_names: tuple[str, ...] = (),
+) -> None:
+    """Copy all files from src_dir into existing dest_dir and prune obsolete files without breaking locked dirs."""
+    preserve_lower = {n.lower() for n in preserve_names}
+    src_rel_files: set[str] = set()
+    src_rel_dirs: set[str] = set()
+
+    for root, dirs, files in os.walk(src_dir):
+        rel_root = Path(root).relative_to(src_dir)
+        dest_root = dest_dir / rel_root
+        dest_root.mkdir(parents=True, exist_ok=True)
+        for d in dirs:
+            rel_d = (rel_root / d).as_posix().lower()
+            src_rel_dirs.add(rel_d)
+        for fname in files:
+            rel_f = (rel_root / fname).as_posix().lower()
+            src_rel_files.add(rel_f)
+            src_file = Path(root) / fname
+            dst_file = dest_root / fname
+            try:
+                if dst_file.exists():
+                    os.chmod(dst_file, stat.S_IWRITE)
+                shutil.copy2(src_file, dst_file)
+            except PermissionError as exc:
+                raise PermissionError(
+                    f"目标文件正在被其他程序占用，无法覆盖：{dst_file}（请先关闭 Antigravity 或相关插件进程后重试）"
+                ) from exc
+
+    # Remove stale files/dirs that no longer exist in src_dir (best-effort on locked dirs)
+    for root, dirs, files in os.walk(dest_dir, topdown=False):
+        rel_root = Path(root).relative_to(dest_dir)
+        top_part = rel_root.parts[0].lower() if rel_root.parts else ""
+        if top_part and top_part in preserve_lower:
+            continue
+        for fname in files:
+            if not rel_root.parts and fname.lower() in preserve_lower:
+                continue
+            rel_f = (rel_root / fname).as_posix().lower()
+            if rel_f not in src_rel_files:
+                stale_file = Path(root) / fname
+                try:
+                    os.chmod(stale_file, stat.S_IWRITE)
+                    stale_file.unlink()
+                except OSError:
+                    pass
+        for d in dirs:
+            if not rel_root.parts and d.lower() in preserve_lower:
+                continue
+            rel_d = (rel_root / d).as_posix().lower()
+            if rel_d not in src_rel_dirs:
+                stale_dir = Path(root) / d
+                try:
+                    stale_dir.rmdir()
+                except OSError:
+                    pass
+
+
+def replace_directory_tree(
+    src_dir: Path,
+    dest_dir: Path,
+    *,
+    preserve_names: tuple[str, ...] = (),
+) -> None:
+    """Safely replace dest_dir with src_dir without ever leaving dest_dir half-deleted on file locks."""
+    src = Path(src_dir).resolve()
+    dest = assert_plain_path(dest_dir)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    stage = assert_plain_path(dest.parent / f".{dest.name}.stage-{uuid.uuid4().hex[:8]}")
+    backup = assert_plain_path(dest.parent / f".{dest.name}.old-{uuid.uuid4().hex[:8]}")
+    try:
+        shutil.copytree(src, stage)
+        # Preserve requested local runtime entries (e.g. .pet_root, .venv) from existing dest into stage
+        if dest.is_dir():
+            for pname in preserve_names:
+                existing_p = dest / pname
+                target_p = stage / pname
+                if existing_p.exists() and not existing_p.is_symlink() and not target_p.exists():
+                    if existing_p.is_dir():
+                        shutil.copytree(existing_p, target_p)
+                    else:
+                        shutil.copy2(existing_p, target_p)
+
+        if not dest.exists():
+            os.replace(stage, dest)
+            return
+
+        # Fast path: atomic directory swap via rename (fails cleanly with PermissionError if anything holds a lock)
+        try:
+            os.rename(dest, backup)
+        except OSError:
+            # Directory or a child handle is held open (e.g. Electron / sidecar watcher): sync in-place safely
+            _sync_directory_in_place(stage, dest, preserve_names=preserve_names)
+            return
+
+        try:
+            os.rename(stage, dest)
+        except Exception:
+            # Roll back original directory immediately if moving stage into place failed
+            if not dest.exists() and backup.exists():
+                try:
+                    os.rename(backup, dest)
+                except OSError:
+                    pass
+            raise
+    finally:
+        if stage.exists():
+            safe_rmtree(stage, ignore_errors=True)
+        if backup.exists():
+            safe_rmtree(backup, ignore_errors=True)
 
 
 def read_windows_file_version(exe_path: Path) -> Optional[str]:

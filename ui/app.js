@@ -13,6 +13,7 @@
     pollTimer: null,
     modalResolver: null,
     bindTargetDir: "",
+    settingsDirty: false,
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -111,7 +112,11 @@
       if (state.wasRunning && !st.running) {
         state.wasRunning = false;
         if (st.status === "done") {
-          toast(`完成：${st.name}`, "success");
+          if (st.result && Array.isArray(st.result.skipped) && st.result.skipped.length > 0) {
+            toast(`已完成但有跳过项：${st.result.skipped.join("；")}`, "warn");
+          } else {
+            toast(`完成：${st.name}`, "success");
+          }
           if (st.name.startsWith("解析 GitHub 仓库") && st.result && st.result.candidates) {
             state.inspectData = st.result;
             renderInspectPanel();
@@ -293,6 +298,9 @@
     const container = $("#builtin-plugin-list");
     container.innerHTML = items
       .map((item) => {
+        const shouldCheck = Boolean(item.update_available || !item.installed);
+        const btnLabel = !item.installed ? "下载" : item.update_available ? "更新" : "重装";
+        const forceFlag = item.installed && !item.update_available ? "1" : "0";
         const updBadge = item.update_available
           ? `<span class="badge badge-danger">有更新</span>`
           : item.installed
@@ -302,7 +310,7 @@
         return `
         <div class="plugin-row">
           <div class="plugin-row-left">
-            <input type="checkbox" class="chk-plugin-item" value="${esc(item.id)}" checked />
+            <input type="checkbox" class="chk-plugin-item" value="${esc(item.id)}" ${shouldCheck ? "checked" : ""} />
             <div class="plugin-info">
               <div class="plugin-title-line">
                 <span class="plugin-name">${esc(item.name)}</span>
@@ -319,16 +327,21 @@
             </div>
           </div>
           <div class="plugin-actions">
-            <button class="btn btn-secondary btn-sm btn-install-one" data-id="${esc(item.id)}">${item.installed ? "更新" : "下载"}</button>
+            <button class="btn btn-secondary btn-sm btn-install-one" data-id="${esc(item.id)}" data-force="${forceFlag}">${btnLabel}</button>
           </div>
         </div>`;
       })
       .join("");
+    const allBuiltinsChecked = items.length > 0 && items.every((item) => Boolean(item.update_available || !item.installed));
+    const selAllBuiltin = $("#chk-select-all-builtin");
+    if (selAllBuiltin) selAllBuiltin.checked = allBuiltinsChecked;
   }
 
   function renderCustomPlugins(items) {
     const container = $("#custom-plugin-list");
+    const selAllCustom = $("#chk-select-all-custom");
     if (!items || !items.length) {
+      if (selAllCustom) selAllCustom.checked = false;
       container.innerHTML = `<div class="empty-state">还没有从 GitHub 或外部清单安装的自定义插件、规则或脚本。在上方输入任意 GitHub 地址点击“解析仓库”即可开始。</div>`;
       return;
     }
@@ -340,6 +353,9 @@
     };
     container.innerHTML = items
       .map((item) => {
+        const shouldCheck = Boolean(item.update_available);
+        const btnLabel = item.update_available ? "更新" : "重装";
+        const forceFlag = item.update_available ? "0" : "1";
         const updBadge = item.update_available
           ? `<span class="badge badge-danger">有新提交</span>`
           : `<span class="badge badge-success">已同步</span>`;
@@ -357,7 +373,7 @@
         return `
         <div class="plugin-row">
           <div class="plugin-row-left">
-            <input type="checkbox" class="chk-plugin-item" value="${esc(item.id)}" checked />
+            <input type="checkbox" class="chk-plugin-item" value="${esc(item.id)}" ${shouldCheck ? "checked" : ""} />
             <div class="plugin-info">
               <div class="plugin-title-line">
                 <span class="plugin-name">${esc(item.name)}</span>
@@ -375,12 +391,15 @@
           </div>
           <div class="plugin-actions">
             <button class="btn btn-ghost btn-sm btn-open-path" data-path="${esc(item.install_path)}">打开目录</button>
-            <button class="btn btn-secondary btn-sm btn-install-one" data-id="${esc(item.id)}">更新</button>
+            <button class="btn btn-secondary btn-sm btn-install-one" data-id="${esc(item.id)}" data-force="${forceFlag}">${btnLabel}</button>
             <button class="btn btn-danger-outline btn-sm btn-uninstall" data-id="${esc(item.id)}" data-name="${esc(item.name)}">卸载</button>
           </div>
         </div>`;
       })
       .join("");
+    if (selAllCustom) {
+      selAllCustom.checked = items.length > 0 && items.every((item) => Boolean(item.update_available));
+    }
   }
 
   function renderInspectPanel() {
@@ -543,8 +562,33 @@
       .join("");
   }
 
-  function applySettingsToForm(s) {
+  function updateTokenBadge(savedToken, isDirty = false) {
+    const badge = $("#github-token-status-badge");
+    if (!badge) return;
+    if (isDirty) {
+      badge.className = "badge badge-warn";
+      badge.textContent = "有未保存更改";
+      return;
+    }
+    const tok = (savedToken || "").trim();
+    if (tok) {
+      const masked = tok.length <= 10 ? `${tok.slice(0, 2)}****` : `${tok.slice(0, 6)}...${tok.slice(-4)}`;
+      badge.className = "badge badge-success";
+      badge.textContent = `已保存 (${masked})`;
+    } else {
+      badge.className = "badge badge-muted";
+      badge.textContent = "未配置（匿名）";
+    }
+  }
+
+  function applySettingsToForm(s, force = false) {
     if (!s) return;
+    if (s.theme) {
+      document.documentElement.setAttribute("data-theme", s.theme);
+    }
+    if (!force && state.settingsDirty) {
+      return;
+    }
     $("#set-proxy-mode").value = s.proxy_mode || "auto";
     $("#set-custom-proxy").value = s.custom_proxy || "";
     $("#set-preferred-port").value = s.preferred_socks_port || 0;
@@ -553,9 +597,7 @@
     $("#set-plugins-dir").value = s.plugins_dir || "";
     $("#set-scratch-dir").value = s.scratch_dir || "";
     $("#chk-repair-cdp").checked = s.enable_cdp_args !== false;
-    if (s.theme) {
-      document.documentElement.setAttribute("data-theme", s.theme);
-    }
+    updateTokenBadge(s.github_token || "", false);
   }
 
   async function loadRules() {
@@ -740,9 +782,16 @@
     $("#chk-select-all-builtin").addEventListener("change", (e) => {
       $$("#builtin-plugin-list .chk-plugin-item").forEach((c) => (c.checked = e.target.checked));
     });
+    $("#chk-select-all-custom").addEventListener("change", (e) => {
+      $$("#custom-plugin-list .chk-plugin-item").forEach((c) => (c.checked = e.target.checked));
+    });
     $("#btn-install-selected").addEventListener("click", async () => {
       const ids = $$(".chk-plugin-item:checked").map((el) => el.value);
-      handleTaskStart(await api().install_selected_plugins(ids));
+      if (!ids.length) {
+        toast("当前没有勾选需要更新的组件（可先点击“检查全部更新”，或手动勾选）。", "info");
+        return;
+      }
+      handleTaskStart(await api().install_selected_plugins(ids, false));
     });
     $("#btn-inspect-github").addEventListener("click", async () => {
       const url = $("#github-url-input").value.trim();
@@ -787,7 +836,8 @@
       if (!target) return;
 
       if (target.classList.contains("btn-install-one")) {
-        handleTaskStart(await api().install_selected_plugins([target.dataset.id]));
+        const force = target.dataset.force === "1";
+        handleTaskStart(await api().install_selected_plugins([target.dataset.id], force));
       } else if (target.classList.contains("btn-install-feed-item")) {
         handleTaskStart(await api().install_from_feed(target.dataset.feed, target.dataset.entry));
       } else if (target.classList.contains("btn-inspect-shortcut")) {
@@ -940,7 +990,7 @@
     });
 
     // Settings & Logs
-    $("#btn-save-settings").addEventListener("click", async () => {
+    async function saveAllSettings() {
       const updates = {
         proxy_mode: $("#set-proxy-mode").value,
         custom_proxy: $("#set-custom-proxy").value.trim(),
@@ -953,8 +1003,55 @@
       };
       const res = await api().update_settings(updates);
       if (res.ok) {
-        toast("设置已保存。", "success");
+        state.settingsDirty = false;
+        applySettingsToForm(res.settings, true);
+        toast(
+          res.settings && res.settings.github_token
+            ? "设置与 GitHub Token 已保存。"
+            : "设置已保存。",
+          "success"
+        );
         await refreshOverview(true);
+      }
+    }
+
+    [
+      "#set-proxy-mode",
+      "#set-custom-proxy",
+      "#set-preferred-port",
+      "#set-github-token",
+      "#set-agy-dir",
+      "#set-plugins-dir",
+      "#set-scratch-dir",
+    ].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      const markDirty = () => {
+        state.settingsDirty = true;
+        updateTokenBadge("", true);
+      };
+      el.addEventListener("input", markDirty);
+      el.addEventListener("change", markDirty);
+    });
+
+    $("#set-github-token").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") saveAllSettings();
+    });
+    $("#btn-save-network-settings").addEventListener("click", saveAllSettings);
+    $("#btn-save-settings").addEventListener("click", saveAllSettings);
+    $("#btn-test-github-token").addEventListener("click", async () => {
+      const typed = $("#set-github-token").value.trim();
+      toast("正在检测 GitHub Token 与配额...", "info");
+      const res = await api().test_github_token(typed);
+      if (res.ok) {
+        if (res.authenticated) {
+          const extra = state.settingsDirty ? "（别忘了点“保存网络与 Token 设置”）" : "";
+          toast(`Token 有效${res.login ? `（${res.login}）` : ""}：配额 ${res.remaining}/${res.limit}${extra}`, "success");
+        } else {
+          toast(`当前匿名模式：REST API 配额 ${res.remaining}/${res.limit}（分支检查已走免配额通道）`, "info");
+        }
+      } else {
+        toast(res.error || "Token 验证失败", "error");
       }
     });
     $("#btn-open-logs-dir").addEventListener("click", () => {

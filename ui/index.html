@@ -195,7 +195,7 @@
               <div class="card-title-row">
                 <h2>内置核心客户端补丁（代理 / 汉化）</h2>
                 <label class="checkbox-inline">
-                  <input type="checkbox" id="chk-select-all-builtin" checked /> 全选
+                  <input type="checkbox" id="chk-select-all-builtin" /> 全选
                 </label>
               </div>
               <span class="hint">下载更新后，请在“一键修复与重启”页面部署到 Antigravity 客户端生效</span>
@@ -206,7 +206,12 @@
           <!-- Custom Imported GitHub Repos -->
           <div class="card">
             <div class="card-header">
-              <h2>我已安装的 GitHub 插件与脚本</h2>
+              <div class="card-title-row">
+                <h2>我已安装的 GitHub 插件与脚本</h2>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-select-all-custom" /> 全选
+                </label>
+              </div>
               <button class="btn btn-ghost btn-sm" id="btn-open-scripts-dir">打开脚本目录</button>
             </div>
             <div id="custom-plugin-list" class="plugin-list"></div>
@@ -305,7 +310,7 @@
                 <input type="checkbox" class="repair-comp" value="localization" checked />
                 <div>
                   <div class="check-title">中文汉化（app.asar）</div>
-                  <div class="check-desc">仅当本地预制汉化包与客户端版本完全一致时才部署，不匹配自动跳过防白屏。</div>
+                  <div class="check-desc">自动核对客户端版本；本地补丁版本不匹配时自动从 GitHub 拉取同版本预制汉化包，仅在官方尚未发布对应版本时跳过防白屏。</div>
                 </div>
               </label>
             </div>
@@ -366,9 +371,16 @@
                 <input type="number" id="set-preferred-port" class="text-input" min="0" max="65535" value="0" />
               </label>
               <label class="form-field">
-                <span>GitHub Personal Access Token（可选，用于解除匿名 60次/小时 API 限流）</span>
-                <input type="password" id="set-github-token" class="text-input" placeholder="ghp_...（可留空）" />
+                <span>
+                  GitHub Personal Access Token（可选，用于解除匿名 60次/小时 API 限流）
+                  <span id="github-token-status-badge" class="badge badge-muted" style="margin-left:6px">未配置</span>
+                </span>
+                <input type="password" id="set-github-token" class="text-input" placeholder="ghp_... 或 github_pat_...（填入后请点下方保存）" />
               </label>
+            </div>
+            <div class="action-bar" style="margin-top:12px">
+              <button class="btn btn-primary" id="btn-save-network-settings">保存网络与 Token 设置</button>
+              <button class="btn btn-secondary" id="btn-test-github-token">测试 Token 与配额</button>
             </div>
           </div>
 

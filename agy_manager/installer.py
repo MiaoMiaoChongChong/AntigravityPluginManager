@@ -33,6 +33,7 @@ from .paths import (
     is_reparse_point,
     is_subpath,
     read_windows_file_version,
+    replace_directory_tree,
     safe_rmtree,
     sha256_file,
 )
@@ -88,17 +89,23 @@ def write_local_repo_sha(repo_dir: Path, sha: str) -> None:
 
 
 def find_local_localization_patch(cn_dir: Path, client_version: str) -> Optional[dict[str, Any]]:
-    """Find best local app.asar.ready patch matching client_version."""
+    """Find best local localized app.asar.ready patch matching client_version."""
     candidates: list[dict[str, Any]] = []
-    root_ready = cn_dir / "app.asar.ready"
-    if root_ready.is_file():
+
+    def _add_candidate(file_path: Path) -> None:
+        if not file_path.is_file():
+            return
+        if not is_localized_asar(file_path):
+            return
         candidates.append(
             {
-                "path": str(root_ready),
-                "version": normalize_version(read_asar_package_version(root_ready)),
-                "size": root_ready.stat().st_size,
+                "path": str(file_path),
+                "version": normalize_version(read_asar_package_version(file_path)),
+                "size": file_path.stat().st_size,
             }
         )
+
+    _add_candidate(cn_dir / "app.asar.ready")
     dl_dir = cn_dir / "downloads"
     try:
         entries = list(dl_dir.iterdir()) if dl_dir.is_dir() else []
@@ -106,24 +113,12 @@ def find_local_localization_patch(cn_dir: Path, client_version: str) -> Optional
         entries = []
     for entry in entries:
         if entry.is_file() and (entry.name.endswith(".asar") or entry.name.endswith(".ready")):
-            candidates.append(
-                {
-                    "path": str(entry),
-                    "version": normalize_version(read_asar_package_version(entry)),
-                    "size": entry.stat().st_size,
-                }
-            )
+            _add_candidate(entry)
         elif entry.is_dir() and not entry.name.startswith("."):
             for fname in ("app.asar.ready", "app.asar"):
                 sub = entry / fname
                 if sub.is_file():
-                    candidates.append(
-                        {
-                            "path": str(sub),
-                            "version": normalize_version(read_asar_package_version(sub)),
-                            "size": sub.stat().st_size,
-                        }
-                    )
+                    _add_candidate(sub)
                     break
 
     norm_client = normalize_version(client_version)
@@ -207,12 +202,90 @@ def get_builtin_local_status(paths: AppPaths) -> list[dict[str, Any]]:
     return rows
 
 
+def download_localization_patch_for_version(
+    paths: AppPaths,
+    gh: GitHubClient,
+    client_ver: str,
+    *,
+    log: LogFn,
+) -> Optional[dict[str, Any]]:
+    """Fetch and verify prebuilt app.asar.ready matching client_ver from GitHub Releases."""
+    norm_ver = normalize_version(client_ver)
+    if not norm_ver:
+        return None
+    spec = _builtin_by_id("localization")
+    owner, repo = spec.repo.split("/", 1)
+    src_dir = get_builtin_source_dir(paths, "localization")
+    ver_tag = f"v{norm_ver}"
+    log(f"[汉化] 正在查询客户端 {ver_tag} 对应的预制汉化 Release...")
+    try:
+        cn_rel = gh.get_release_by_tag(owner, repo, ver_tag)
+    except Exception as exc:
+        log(f"[汉化] 暂未找到匹配 {ver_tag} 的预制 Release：{exc}")
+        return None
+
+    assets = cn_rel.get("assets") or []
+    ready_asset = next((a for a in assets if a.get("name") == "app.asar.ready"), None)
+    sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
+    if not ready_asset:
+        log(f"[汉化] Release {ver_tag} 中没有 app.asar.ready 资产。")
+        return None
+
+    expected_sha = None
+    if sums_asset:
+        try:
+            resp = gh.session.get(
+                sums_asset["browser_download_url"],
+                headers={"Accept": "*/*", "Authorization": None},  # type: ignore[dict-item]
+                timeout=20,
+            )
+            if resp.ok:
+                expected_sha = parse_sha256sums(resp.text, "app.asar.ready")
+        except Exception:
+            expected_sha = None
+
+    dl_path = assert_plain_path(src_dir / "downloads" / ver_tag / "app.asar.ready")
+    actual = gh.download_file(
+        ready_asset["browser_download_url"],
+        dl_path,
+        expected_sha256=expected_sha,
+        log=log,
+        strip_auth_header=True,
+    )
+    actual_ver = normalize_version(read_asar_package_version(dl_path))
+    if actual_ver != norm_ver or not is_localized_asar(dl_path):
+        try:
+            dl_path.unlink()
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"下载的 {ver_tag}/app.asar.ready 校验异常（包内版本={actual_ver or '未知'}，需={norm_ver}），已丢弃。"
+        )
+    log(f"[汉化] 已下载并校验 {ver_tag}/app.asar.ready（SHA256={actual[:16]}...）")
+    return {
+        "path": str(dl_path),
+        "version": actual_ver,
+        "size": dl_path.stat().st_size,
+        "sha256": actual,
+        "is_match": True,
+    }
+
+
 def check_plugin_updates(paths: AppPaths, gh: GitHubClient, ids: Optional[list[str]], log: LogFn) -> list[dict[str, Any]]:
     """Check remote updates for built-in core patches and custom imported plugins (read-only)."""
     reg = load_registry(paths)
     builtin_meta = reg.setdefault("builtin", {})
     custom_items: list[dict[str, Any]] = reg.get("custom", [])
     results: list[dict[str, Any]] = []
+    commit_cache: dict[tuple[str, str, str], str] = {}
+    client_ver = get_client_version(paths)
+
+    def _cached_branch_sha(owner: str, repo: str, branch: str) -> str:
+        key = (owner.lower(), repo.lower(), branch)
+        if key not in commit_cache:
+            commit = gh.get_branch_commit(owner, repo, branch)
+            commit_cache[key] = str(commit.get("sha") or "")
+        return commit_cache[key]
 
     target_builtins = [s for s in BUILTIN_PLUGINS if (not ids or s.id in ids)]
     for spec in target_builtins:
@@ -234,14 +307,31 @@ def check_plugin_updates(paths: AppPaths, gh: GitHubClient, ids: Optional[list[s
                 src_dir = get_builtin_source_dir(paths, spec.id)
                 local_full = read_local_repo_sha(src_dir, builtin_meta.get(spec.id, {}).get("sha", ""))
                 local_short = local_full[:7] if local_full else "(未下载)"
-                commit = gh.get_branch_commit(owner, repo, spec.branch)
-                remote_full = str(commit.get("sha") or "")
+                remote_full = _cached_branch_sha(owner, repo, spec.branch)
                 remote_short = remote_full[:7] if remote_full else "(未知)"
                 upd = bool(remote_full and local_full != remote_full)
+
+                # Also check if client version needs a matching prebuilt release patch that is already published
+                patch_note = ""
+                if client_ver:
+                    local_patch = find_local_localization_patch(src_dir, client_ver) if src_dir.is_dir() else None
+                    if not (local_patch and local_patch.get("is_match")):
+                        try:
+                            cn_rel = gh.get_release_by_tag(owner, repo, f"v{client_ver}")
+                            if any(a.get("name") == "app.asar.ready" for a in (cn_rel.get("assets") or [])):
+                                upd = True
+                                patch_note = f"（已发布 v{client_ver} 预制汉化包）"
+                        except Exception:
+                            pass
+
                 builtin_meta.setdefault(spec.id, {}).update(
                     {"last_remote": remote_short, "update_available": upd, "checked_at": utc_now_iso()}
                 )
-                status = "已是最新" if not upd else ("可下载安装" if not local_full else "有新提交")
+                status = (
+                    f"有可用更新{patch_note}"
+                    if upd and patch_note
+                    else ("已是最新" if not upd else ("可下载安装" if not local_full else "有新提交"))
+                )
                 results.append({"id": spec.id, "name": spec.name, "local": local_short, "remote": remote_short, "update_available": upd, "status": status})
                 log(f"[检查] {spec.name}: 本地={local_short}, 远端={remote_short} -> {status}")
         except Exception as exc:
@@ -254,8 +344,7 @@ def check_plugin_updates(paths: AppPaths, gh: GitHubClient, ids: Optional[list[s
         try:
             owner, repo = item["repo"].split("/", 1)
             branch = item.get("branch") or "main"
-            commit = gh.get_branch_commit(owner, repo, branch)
-            remote_full = str(commit.get("sha") or "")
+            remote_full = _cached_branch_sha(owner, repo, branch)
             remote_short = remote_full[:7]
             local_full = item.get("installed_sha") or ""
             local_short = local_full[:7] if local_full else "(未安装)"
@@ -279,9 +368,10 @@ def install_or_update_builtin(
     gh: GitHubClient,
     plugin_id: str,
     *,
+    force: bool = False,
     log: LogFn,
 ) -> dict[str, Any]:
-    """Download/update Proxy or Localization built-in component."""
+    """Download/update Proxy or Localization built-in component (skips if already up-to-date unless force=True)."""
     spec = _builtin_by_id(plugin_id)
     owner, repo = spec.repo.split("/", 1)
     reg = load_registry(paths)
@@ -291,6 +381,18 @@ def install_or_update_builtin(
         log(f"[代理] 查询最新 Release：{spec.repo}")
         rel = gh.get_latest_release(owner, repo)
         tag = str(rel.get("tag_name") or "")
+        local_rel = resolve_local_proxy_release(paths.proxy_base_dir)
+        if not force and local_rel and tag and local_rel.version == tag:
+            builtin_meta["proxy"] = {
+                "version": tag,
+                "last_remote": tag,
+                "update_available": False,
+                "updated_at": builtin_meta.get("proxy", {}).get("updated_at") or utc_now_iso(),
+            }
+            save_registry(paths, reg)
+            log(f"[跳过] 代理补丁已是最新版本 ({tag})，无需重复下载。")
+            return {"id": "proxy", "version": tag, "skipped": True, "needs_restart": False, "status": f"已是最新 ({tag})"}
+
         assets = rel.get("assets") or []
         zip_asset = next((a for a in assets if re.match(r"^antigravity-proxy-.*-ide-win-x64\.zip$", str(a.get("name", "")))), None)
         sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
@@ -299,7 +401,11 @@ def install_or_update_builtin(
 
         expected_sha = None
         if sums_asset:
-            resp = gh.session.get(sums_asset["browser_download_url"], timeout=20)
+            resp = gh.session.get(
+                sums_asset["browser_download_url"],
+                headers={"Accept": "*/*", "Authorization": None},  # type: ignore[dict-item]
+                timeout=20,
+            )
             if resp.ok:
                 expected_sha = parse_sha256sums(resp.text, zip_asset["name"])
 
@@ -308,14 +414,17 @@ def install_or_update_builtin(
             tmp_dir = Path(tmp_str)
             zip_path = tmp_dir / zip_asset["name"]
             log(f"[代理] 下载 {zip_asset['name']} ({tag})...")
-            actual_sha = gh.download_file(zip_asset["browser_download_url"], zip_path, expected_sha256=expected_sha, log=log)
+            actual_sha = gh.download_file(
+                zip_asset["browser_download_url"],
+                zip_path,
+                expected_sha256=expected_sha,
+                log=log,
+                strip_auth_header=True,
+            )
             if expected_sha:
                 log(f"[代理] SHA256 校验通过：{actual_sha}")
             src_root = safe_extract_zip(zip_path, tmp_dir / "extracted")
-            if dest_ide.exists():
-                safe_rmtree(dest_ide)
-            dest_ide.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(src_root, dest_ide)
+            replace_directory_tree(src_root, dest_ide)
 
         if not (dest_ide / "doctor.ps1").is_file() or not (dest_ide / "ide" / "version.dll").is_file():
             raise RuntimeError(f"解压后的代理包结构不完整：{dest_ide}")
@@ -332,48 +441,57 @@ def install_or_update_builtin(
 
     # Localization
     src_dir = get_builtin_source_dir(paths, "localization")
-    commit = gh.get_branch_commit(owner, repo, spec.branch)
-    remote_sha = str(commit.get("sha") or "")
-    gh.download_repo_archive(owner, repo, spec.branch, src_dir, log=log)
-    write_local_repo_sha(src_dir, remote_sha)
+    local_sha = read_local_repo_sha(src_dir, builtin_meta.get("localization", {}).get("sha", ""))
+    remote_sha = ""
+    src_updated = False
+    try:
+        commit = gh.get_branch_commit(owner, repo, spec.branch)
+        remote_sha = str(commit.get("sha") or "")
+        if not force and src_dir.is_dir() and remote_sha and local_sha == remote_sha:
+            log(f"[跳过] 汉化仓库源码已是最新 ({local_sha[:7]})，跳过重复下载。")
+        else:
+            gh.download_repo_archive(owner, repo, spec.branch, src_dir, log=log)
+            write_local_repo_sha(src_dir, remote_sha)
+            src_updated = True
+    except Exception as exc:
+        log(f"[汉化] 同步汉化仓库源码时出现异常（将继续检查匹配客户端版本的预制 Release）：{exc}")
 
-    status_msg = f"源码已更新 ({remote_sha[:7]})"
+    patch_updated = False
+    status_msg = f"源码已更新 ({remote_sha[:7]})" if src_updated and remote_sha else "已是最新"
     client_ver = get_client_version(paths)
     if client_ver:
-        ver_tag = f"v{client_ver}"
-        log(f"[汉化] 检测当前客户端版本为 {ver_tag}，尝试拉取匹配的预制汉化 Release...")
-        try:
-            cn_rel = gh.get_release_by_tag(owner, repo, ver_tag)
-            assets = cn_rel.get("assets") or []
-            ready_asset = next((a for a in assets if a.get("name") == "app.asar.ready"), None)
-            sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
-            if ready_asset:
-                expected_sha = None
-                if sums_asset:
-                    resp = gh.session.get(sums_asset["browser_download_url"], timeout=20)
-                    if resp.ok:
-                        expected_sha = parse_sha256sums(resp.text, "app.asar.ready")
-                dl_path = src_dir / "downloads" / ver_tag / "app.asar.ready"
-                actual = gh.download_file(ready_asset["browser_download_url"], dl_path, expected_sha256=expected_sha, log=log)
-                log(f"[汉化] 已下载 {ver_tag}/app.asar.ready（SHA256={actual[:16]}...）")
-                status_msg = f"已下载匹配补丁 {ver_tag}（待修复部署）"
+        existing_patch = find_local_localization_patch(src_dir, client_ver) if src_dir.is_dir() else None
+        if not force and existing_patch and existing_patch.get("is_match"):
+            log(f"[跳过] 客户端 v{client_ver} 预制汉化包已就绪（{existing_patch['path']}），无需重复下载。")
+            if not src_updated:
+                status_msg = f"已是最新（v{client_ver} 补丁已就绪）"
+        else:
+            patch_info = download_localization_patch_for_version(paths, gh, client_ver, log=log)
+            if patch_info:
+                patch_updated = True
+                status_msg = f"已下载匹配补丁 v{patch_info['version']}（待修复部署）"
             else:
-                log(f"[汉化] Release {ver_tag} 中没有 app.asar.ready 资产。")
-                status_msg = f"源码已更新，但 {ver_tag} 暂无 app.asar.ready"
-        except Exception as exc:
-            log(f"[汉化] 暂未找到匹配 {ver_tag} 的预制 Release：{exc}")
-            status_msg = f"源码已更新（客户端 {ver_tag} 暂无预制汉化包）"
+                status_msg = f"源码已更新（客户端 v{client_ver} 暂无预制汉化包）"
     else:
-        log("[汉化] 未检测到本地 Antigravity 客户端，已仅更新汉化仓库源码。")
+        log("[汉化] 未检测到本地 Antigravity 客户端，已仅同步汉化仓库源码。")
+
+    if not remote_sha:
+        remote_sha = read_local_repo_sha(src_dir, local_sha)
 
     builtin_meta["localization"] = {
         "sha": remote_sha,
-        "last_remote": remote_sha[:7],
+        "last_remote": remote_sha[:7] if remote_sha else "",
         "update_available": False,
-        "updated_at": utc_now_iso(),
+        "updated_at": utc_now_iso() if (src_updated or patch_updated) else (builtin_meta.get("localization", {}).get("updated_at") or utc_now_iso()),
     }
     save_registry(paths, reg)
-    return {"id": "localization", "version": remote_sha[:7], "needs_restart": True, "status": status_msg}
+    return {
+        "id": "localization",
+        "version": remote_sha[:7] or (f"v{client_ver}" if client_ver else "已更新"),
+        "skipped": not (src_updated or patch_updated),
+        "needs_restart": bool(src_updated or patch_updated),
+        "status": status_msg,
+    }
 
 
 # ---- External JSON Catalog Feed Support ----
@@ -495,9 +613,8 @@ def inspect_github_repository(gh: GitHubClient, raw_url: str, log: LogFn) -> dic
     with tempfile.TemporaryDirectory(prefix="agy-inspect-") as tmp_str:
         tmp_dir = Path(tmp_str)
         zip_file = tmp_dir / f"{ref.repo}.zip"
-        zip_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/zipball/{branch}"
         log(f"[GitHub 检视] 正在分析 {ref.full_name}@{branch} 仓库内容...")
-        gh.download_file(zip_url, zip_file, log=log)
+        gh.download_repo_zip(ref.owner, ref.repo, branch, zip_file, log=log)
         root = safe_extract_zip(zip_file, tmp_dir / "extracted")
         scan_root = (root / ref.subdir).resolve() if ref.subdir else root
         if not scan_root.is_dir():
@@ -651,9 +768,8 @@ def install_github_candidates(
         extracted_root: Optional[Path] = None
         if need_archive:
             zip_file = tmp_dir / f"{repo}.zip"
-            zip_url = f"https://api.github.com/repos/{owner}/{repo}/zipball/{branch}"
             log(f"[安装] 下载 {repo_full}@{branch}...")
-            gh.download_file(zip_url, zip_file, log=log)
+            gh.download_repo_zip(owner, repo, branch, zip_file, log=log)
             extracted_root = safe_extract_zip(zip_file, tmp_dir / "extracted")
 
         for cand in selected_candidates:
@@ -668,10 +784,7 @@ def install_github_candidates(
                 if not (src / "plugin.json").is_file():
                     raise FileNotFoundError(f"选中目录缺少 plugin.json：{rel_path or '.'}")
                 dest = assert_plain_path(paths.plugins_dir / safe_name)
-                if dest.exists():
-                    safe_rmtree(dest)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src, dest)
+                replace_directory_tree(src, dest, preserve_names=(".pet_root", ".venv"))
                 item = {
                     "id": f"custom:plugin:{owner}/{repo}:{safe_name}",
                     "kind": "native_plugin",
@@ -687,6 +800,8 @@ def install_github_candidates(
                     "update_available": False,
                     "updated_at": utc_now_iso(),
                 }
+                if cand.get("bound_manually"):
+                    item["bound_manually"] = True
                 upsert_custom_item(paths, item)
                 installed_records.append(item)
                 log(f"[安装完成] 原生插件 {display_name} -> {dest}")
@@ -697,10 +812,7 @@ def install_github_candidates(
                 if not (src / "SKILL.md").is_file():
                     raise FileNotFoundError(f"选中目录缺少 SKILL.md：{rel_path or '.'}")
                 dest = assert_plain_path(paths.skills_dir / safe_name)
-                if dest.exists():
-                    safe_rmtree(dest)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src, dest)
+                replace_directory_tree(src, dest, preserve_names=(".venv",))
                 item = {
                     "id": f"custom:skill:{owner}/{repo}:{safe_name}",
                     "kind": "skill",
@@ -721,7 +833,8 @@ def install_github_candidates(
                 log(f"[安装完成] Skill {display_name} -> {dest}")
 
             elif kind == "rule":
-                preset_file = assert_plain_path(paths.rules_data_dir / "presets" / f"{safe_name}.md")
+                base_stem = _sanitize_dir_name(re.sub(r"(?:\.md)+$", "", safe_name, flags=re.IGNORECASE))
+                preset_file = assert_plain_path(paths.rules_data_dir / "presets" / f"{base_stem}.md")
                 if str(cand.get("candidate_id", "")).startswith("file:"):
                     raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{rel_path}"
                     gh.download_file(raw_url, preset_file, log=log)
@@ -732,7 +845,7 @@ def install_github_candidates(
                         raise FileNotFoundError(f"规则文件不存在：{rel_path}")
                     atomic_write_bytes(preset_file, src_file.read_bytes())
                 item = {
-                    "id": f"custom:rule:{owner}/{repo}:{safe_name}",
+                    "id": f"custom:rule:{owner}/{repo}:{base_stem}",
                     "kind": "rule",
                     "name": display_name,
                     "repo": repo_full,
@@ -761,10 +874,7 @@ def install_github_candidates(
                 else:
                     assert extracted_root is not None
                     src = (extracted_root / rel_path).resolve() if rel_path else extracted_root
-                    if dest.exists():
-                        safe_rmtree(dest)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(src, dest)
+                    replace_directory_tree(src, dest, preserve_names=(".venv",))
                     scripts_list = [
                         f.relative_to(dest).as_posix()
                         for f in sorted(dest.rglob("*"))
@@ -795,20 +905,110 @@ def install_github_candidates(
     return installed_records
 
 
-def update_custom_item(paths: AppPaths, gh: GitHubClient, item_id: str, log: LogFn) -> dict[str, Any]:
-    reg = load_registry(paths)
-    target = next((x for x in reg.get("custom", []) if x.get("id") == item_id), None)
-    if not target:
-        raise KeyError(f"未找到自定义插件记录：{item_id}")
-    cand = {
+def _is_custom_install_intact(item: dict[str, Any]) -> bool:
+    """Verify the installed artifact on disk still exists and has its expected entrypoint."""
+    raw_path = item.get("install_path") or ""
+    if not raw_path:
+        return False
+    p = Path(raw_path)
+    kind = item.get("kind")
+    if kind == "native_plugin":
+        return p.is_dir() and (p / "plugin.json").is_file()
+    if kind == "skill":
+        return p.is_dir() and (p / "SKILL.md").is_file()
+    if kind == "rule":
+        return p.is_file()
+    return p.exists()
+
+
+def _custom_item_to_candidate(target: dict[str, Any]) -> dict[str, Any]:
+    raw_name = target.get("target_dir_name") or target.get("name") or ""
+    if target.get("kind") == "rule":
+        raw_name = re.sub(r"(?:\.md)+$", "", str(raw_name), flags=re.IGNORECASE)
+    cand: dict[str, Any] = {
         "candidate_id": f"{target['kind']}:{target.get('rel_path') or '.'}",
         "kind": target["kind"],
-        "name": target.get("target_dir_name") or target["name"],
+        "name": raw_name,
         "display_name": target["name"],
         "rel_path": target.get("rel_path") or "",
         "description": target.get("description") or "",
     }
-    res = install_github_candidates(paths, gh, target["repo"], target.get("branch") or "main", [cand], log)
+    if target.get("bound_manually"):
+        cand["bound_manually"] = True
+    return cand
+
+
+def update_custom_items_batch(
+    paths: AppPaths,
+    gh: GitHubClient,
+    item_ids: list[str],
+    *,
+    force: bool = False,
+    log: LogFn,
+) -> list[dict[str, Any]]:
+    """Update multiple custom items, skipping already-up-to-date items (unless force=True) and deduplicating repo downloads."""
+    reg = load_registry(paths)
+    by_id = {x.get("id"): x for x in reg.get("custom", [])}
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item_id in item_ids:
+        target = by_id.get(item_id)
+        if not target:
+            log(f"[跳过] 未找到自定义插件记录：{item_id}")
+            continue
+        key = (target["repo"], target.get("branch") or "main")
+        grouped.setdefault(key, []).append(target)
+
+    results: list[dict[str, Any]] = []
+    reg_dirty = False
+
+    for (repo_full, branch), items in grouped.items():
+        owner, repo = repo_full.split("/", 1)
+        commit_info = gh.get_branch_commit(owner, repo, branch)
+        remote_sha = str(commit_info.get("sha") or "")
+
+        cands_to_install: list[dict[str, Any]] = []
+        for item in items:
+            local_sha = item.get("installed_sha") or ""
+            intact = _is_custom_install_intact(item)
+            if not force and remote_sha and local_sha == remote_sha and intact:
+                log(f"[跳过] {item.get('name', item['id'])} 已是最新 ({local_sha[:7]})，无需重复下载。")
+                if item.get("update_available") or item.get("last_remote_sha") != remote_sha:
+                    item["last_remote_sha"] = remote_sha
+                    item["update_available"] = False
+                    reg_dirty = True
+                results.append({"id": item["id"], "name": item.get("name", ""), "skipped": True, "status": "已是最新"})
+            else:
+                if not intact and local_sha == remote_sha:
+                    log(f"[修复] 检测到 {item.get('name', item['id'])} 本地文件不完整，将重新下载恢复。")
+                cands_to_install.append(_custom_item_to_candidate(item))
+
+        if cands_to_install:
+            installed = install_github_candidates(paths, gh, repo_full, branch, cands_to_install, log)
+            results.extend(installed)
+
+    if reg_dirty:
+        # Refresh and persist only skipped flags without clobbering items updated by install_github_candidates
+        fresh = load_registry(paths)
+        skipped_ids = {r["id"] for r in results if r.get("skipped")}
+        for c in fresh.get("custom", []):
+            if c.get("id") in skipped_ids:
+                c["update_available"] = False
+        save_registry(paths, fresh)
+
+    return results
+
+
+def update_custom_item(
+    paths: AppPaths,
+    gh: GitHubClient,
+    item_id: str,
+    log: LogFn,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    res = update_custom_items_batch(paths, gh, [item_id], force=force, log=log)
+    if not res:
+        raise KeyError(f"未找到自定义插件记录：{item_id}")
     return res[0]
 
 
