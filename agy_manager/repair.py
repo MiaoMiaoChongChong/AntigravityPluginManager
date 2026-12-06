@@ -13,13 +13,13 @@ from typing import Any, Callable, Optional
 import psutil
 
 from .asar_utils import is_localized_asar, normalize_version, read_asar_package_version
+from .catalog import find_custom_item_by_kind
 from .github_client import GitHubClient
 from .installer import (
     download_localization_patch_for_version,
     find_local_localization_patch,
-    get_builtin_source_dir,
     get_client_version,
-    install_or_update_builtin,
+    update_custom_item,
 )
 from .paths import (
     AppPaths,
@@ -149,22 +149,34 @@ def run_repair_workflow(
     if not paths.antigravity_exe.is_file() or not paths.app_asar.is_file():
         raise FileNotFoundError(f"未检测到完整的 Antigravity 客户端目录：{paths.antigravity_dir}")
 
+    proxy_item = find_custom_item_by_kind(paths, "proxy_patch")
+    loc_item = find_custom_item_by_kind(paths, "localization_patch")
+
+    if "proxy" in selected and not proxy_item:
+        raise FileNotFoundError("尚未导入客户端代理补丁。请先在“插件与 GitHub 导入”中按需添加代理补丁仓库或从外部 JSON 清单安装。")
+    if "localization" in selected and not loc_item:
+        raise FileNotFoundError("尚未导入客户端汉化补丁。请先在“插件与 GitHub 导入”中按需添加汉化补丁仓库或从外部 JSON 清单安装。")
+
     if update_first and not check_only:
         if gh is None:
             raise RuntimeError("需要网络会话才能执行前置更新。")
-        for cid in ("proxy", "localization"):
-            if cid in selected:
-                install_or_update_builtin(paths, gh, cid, log=log)
+        if "proxy" in selected and proxy_item:
+            update_custom_item(paths, gh, proxy_item["id"], log=log)
+            proxy_item = find_custom_item_by_kind(paths, "proxy_patch")
+        if "localization" in selected and loc_item:
+            update_custom_item(paths, gh, loc_item["id"], log=log)
+            loc_item = find_custom_item_by_kind(paths, "localization_patch")
 
     client_ver = get_client_version(paths)
     log(f"[预检] 客户端目录：{paths.antigravity_dir}（版本 v{client_ver or '未知'}）")
 
     proxy_rel = None
     proxy_port = None
-    if "proxy" in selected:
-        proxy_rel = resolve_local_proxy_release(paths.proxy_base_dir)
+    if "proxy" in selected and proxy_item:
+        proxy_base = Path(proxy_item.get("install_path") or paths.proxy_base_dir)
+        proxy_rel = resolve_local_proxy_release(proxy_base)
         if not proxy_rel:
-            raise FileNotFoundError(f"未找到本地代理包（{paths.proxy_base_dir}），请先在插件中心下载或勾选“修复前先更新”。")
+            raise FileNotFoundError(f"未找到本地代理包（{proxy_base}），请先在插件中心重装或勾选“修复前先更新”。")
         configured_port = manual_socks_port
         if not configured_port and paths.active_proxy_config.is_file():
             try:
@@ -178,13 +190,15 @@ def run_repair_workflow(
                 log(f"[预检] 警告：手工端口 {manual_socks_port} 未通过连通测试，将按指定端口写入。")
             else:
                 raise RuntimeError("未探测到可用的本地 SOCKS5 代理端口（已尝试系统代理及常用端口 20808/7890/7897/10808 等）。请先开启代理软件或在设置中指定端口。")
-        log(f"[预检] 代理母本：{proxy_rel.version}，已验证 SOCKS5 端口 127.0.0.1:{proxy_port}")
+        log(f"[预检] 代理母本：{proxy_rel.version}（来源 {proxy_item['repo']}），已验证 SOCKS5 端口 127.0.0.1:{proxy_port}")
 
-    cn_dir = get_builtin_source_dir(paths, "localization")
     cn_patch = None
     cn_skip_reason = ""
-    if "localization" in selected:
-        cn_patch = find_local_localization_patch(cn_dir, client_ver)
+    if "localization" in selected and loc_item:
+        cn_dir = Path(loc_item["install_path"])
+        loc_repo = str(loc_item["repo"])
+        loc_owner, loc_repo_name = loc_repo.split("/", 1)
+        cn_patch = find_local_localization_patch(cn_dir, client_ver) if cn_dir.is_dir() else None
         if cn_patch and cn_patch.get("is_match"):
             log(f"[预检] 汉化补丁匹配客户端 v{client_ver}：{cn_patch['path']}")
         else:
@@ -194,8 +208,8 @@ def run_repair_workflow(
                 if gh is not None and client_ver:
                     try:
                         rel = gh.get_release_by_tag(
-                            "antigravity-cn-community",
-                            "Antigravity-Chinese-Localization",
+                            loc_owner,
+                            loc_repo_name,
                             f"v{client_ver}",
                         )
                         remote_ready = any(a.get("name") == "app.asar.ready" for a in (rel.get("assets") or []))
@@ -203,21 +217,28 @@ def run_repair_workflow(
                         remote_ready = False
                 if remote_ready:
                     log(
-                        f"[预检] 本地汉化包为 v{found_v}，但 GitHub 已发布匹配的 v{client_ver} 预制汉化包，执行修复时将自动拉取并部署。"
+                        f"[预检] 本地汉化包为 v{found_v}，但 {loc_repo} 已发布匹配的 v{client_ver} 预制汉化包，执行修复时将自动拉取并部署。"
                     )
                 else:
                     log(
                         f"[预检] 注意：客户端 v{client_ver} 暂无匹配的预制汉化包（本地={found_v}，远端暂未查到 v{client_ver}），部署时将自动跳过防白屏。"
                     )
             else:
-                log(f"[预检] 本地汉化包（{found_v}）与客户端 v{client_ver or '未知'} 不匹配，尝试从 GitHub 自动拉取 v{client_ver} 预制汉化包...")
+                log(f"[预检] 本地汉化包（{found_v}）与客户端 v{client_ver or '未知'} 不匹配，尝试从 {loc_repo} 自动拉取 v{client_ver} 预制汉化包...")
                 if gh is not None and client_ver:
                     try:
-                        fetched = download_localization_patch_for_version(paths, gh, client_ver, log=log)
+                        fetched = download_localization_patch_for_version(
+                            paths,
+                            gh,
+                            client_ver,
+                            repo_full=loc_repo,
+                            src_dir=cn_dir,
+                            log=log,
+                        )
                         if fetched and fetched.get("is_match"):
                             cn_patch = fetched
                         else:
-                            cn_skip_reason = f"GitHub 暂未发布客户端 v{client_ver} 对应的预制汉化包"
+                            cn_skip_reason = f"{loc_repo} 暂未发布客户端 v{client_ver} 对应的预制汉化包"
                     except Exception as exc:
                         log(f"[汉化] 自动拉取 v{client_ver} 预制汉化包失败：{exc}")
                         cn_skip_reason = f"拉取 v{client_ver} 汉化包失败（{exc}）"

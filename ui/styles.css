@@ -710,6 +710,15 @@ code, pre {
   border-color: var(--accent);
 }
 
+.check-card.disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.check-card.disabled:hover {
+  border-color: var(--border);
+}
+
 .check-card input {
   margin-top: 3px;
   accent-color: var(--accent);

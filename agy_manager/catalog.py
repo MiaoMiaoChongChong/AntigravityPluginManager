@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -23,44 +22,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "dark",
 }
 
-
-@dataclass
-class BuiltinPluginSpec:
-    id: str
-    name: str
-    category: str  # client_patch
-    repo: str
-    branch: str
-    description: str
-    install_type: str  # proxy_release | localization
-    needs_restart: bool
-    homepage: str
-
-
-BUILTIN_PLUGINS: list[BuiltinPluginSpec] = [
-    BuiltinPluginSpec(
-        id="proxy",
-        name="反重力代理补丁 (antigravity-proxy)",
-        category="client_patch",
-        repo="yuaotian/antigravity-proxy",
-        branch="releases",
-        description="为 Antigravity 客户端注入本地 SOCKS5 代理（version.dll + config.json），自动检测端口并校验 SHA256。",
-        install_type="proxy_release",
-        needs_restart=True,
-        homepage="https://github.com/yuaotian/antigravity-proxy",
-    ),
-    BuiltinPluginSpec(
-        id="localization",
-        name="中文汉化补丁 (Chinese Localization)",
-        category="client_patch",
-        repo="antigravity-cn-community/Antigravity-Chinese-Localization",
-        branch="master",
-        description="自动匹配当前 Antigravity 客户端版本下载预制 app.asar.ready 汉化包，版本不匹配时自动保护防白屏。",
-        install_type="localization",
-        needs_restart=True,
-        homepage="https://github.com/antigravity-cn-community/Antigravity-Chinese-Localization",
-    ),
-]
+SUPPORTED_PLUGIN_KINDS = (
+    "auto",
+    "native_plugin",
+    "skill",
+    "rule",
+    "script_repo",
+    "proxy_patch",
+    "localization_patch",
+)
 
 
 def utc_now_iso() -> str:
@@ -110,12 +80,19 @@ def load_registry(paths: AppPaths) -> dict[str, Any]:
     paths.ensure_manager_dirs()
     data = read_json(paths.registry_file, default=None)
     if not isinstance(data, dict):
-        data = {"schemaVersion": 2, "builtin": {}, "custom": [], "feeds": []}
-    data.setdefault("schemaVersion", 2)
-    data.setdefault("builtin", {})
+        data = {"schemaVersion": 3, "custom": [], "feeds": []}
+    data.setdefault("schemaVersion", 3)
     data.setdefault("custom", [])
     data.setdefault("feeds", [])
     return data
+
+
+def find_custom_item_by_kind(paths: AppPaths, kind: str) -> Optional[dict[str, Any]]:
+    reg = load_registry(paths)
+    for item in reg.get("custom", []):
+        if item.get("kind") == kind:
+            return item
+    return None
 
 
 def save_registry(paths: AppPaths, registry: dict[str, Any]) -> None:
@@ -173,7 +150,7 @@ def normalize_feed_document(raw_data: Any, source_label: str, source_type: str, 
             safe_id = f"{safe_id}-{idx + 1}"
         seen_ids.add(safe_id)
         kind = str(entry.get("kind") or "auto").strip().lower()
-        if kind not in ("auto", "native_plugin", "skill", "rule", "script_repo"):
+        if kind not in SUPPORTED_PLUGIN_KINDS:
             kind = "auto"
         tags_raw = entry.get("tags")
         tags = [str(t).strip() for t in tags_raw if str(t).strip()][:6] if isinstance(tags_raw, list) else []
@@ -366,7 +343,3 @@ def scan_installed_plugins(paths: AppPaths) -> list[dict[str, Any]]:
             }
         )
     return results
-
-
-def builtin_specs_as_dicts() -> list[dict[str, Any]]:
-    return [asdict(s) for s in BUILTIN_PLUGINS]

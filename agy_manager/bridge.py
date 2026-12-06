@@ -23,16 +23,14 @@ from .github_client import GitHubClient, mask_github_token, sanitize_github_toke
 from .installer import (
     bind_installed_plugin_to_github,
     check_plugin_updates,
+    enrich_custom_items_status,
     find_local_localization_patch,
-    get_builtin_local_status,
-    get_builtin_source_dir,
     get_client_version,
     import_feed_from_file,
     import_feed_from_url,
     inspect_github_repository,
     install_feed_entry,
     install_github_candidates,
-    install_or_update_builtin,
     unbind_installed_plugin,
     uninstall_item,
     update_custom_item,
@@ -181,19 +179,48 @@ class ManagerApi:
         client_ver = get_client_version(paths) if client_exists else ""
         pids = list_antigravity_pids()
         localized = is_localized_asar(paths.app_asar) if paths.app_asar.is_file() else False
-        cn_dir = get_builtin_source_dir(paths, "localization")
-        cn_patch = find_local_localization_patch(cn_dir, client_ver) if cn_dir.is_dir() else None
-        proxy_rel = resolve_local_proxy_release(paths.proxy_base_dir)
 
-        builtins = get_builtin_local_status(paths)
         reg = load_registry(paths)
-        custom_items = reg.get("custom", [])
+        custom_items = enrich_custom_items_status(paths, reg.get("custom", []), client_ver, localized)
         feeds = reg.get("feeds", [])
         installed_native = scan_installed_plugins(paths)
 
-        updates_count = sum(1 for x in builtins if x.get("update_available")) + sum(
-            1 for x in custom_items if x.get("update_available")
+        proxy_item = next((x for x in custom_items if x.get("kind") == "proxy_patch"), None)
+        loc_item = next((x for x in custom_items if x.get("kind") == "localization_patch"), None)
+
+        proxy_rel = (
+            resolve_local_proxy_release(Path(proxy_item["install_path"]))
+            if proxy_item and proxy_item.get("install_path")
+            else None
         )
+        cn_dir = Path(loc_item["install_path"]) if loc_item and loc_item.get("install_path") else None
+        cn_patch = find_local_localization_patch(cn_dir, client_ver) if (cn_dir and cn_dir.is_dir()) else None
+
+        repair_components = {
+            "proxy": {
+                "installed": proxy_item is not None,
+                "ready": proxy_rel is not None,
+                "item_id": proxy_item["id"] if proxy_item else "",
+                "name": proxy_item["name"] if proxy_item else "客户端代理补丁（version.dll + config.json）",
+                "repo": proxy_item["repo"] if proxy_item else "",
+                "version": proxy_rel.version if proxy_rel else "",
+                "deployed": bool(proxy_item.get("deployed")) if proxy_item else False,
+                "detail": proxy_item.get("status_detail", "") if proxy_item else "未导入（可在“插件与 GitHub 导入”按需添加）",
+            },
+            "localization": {
+                "installed": loc_item is not None,
+                "ready": bool(cn_patch and cn_patch.get("is_match")),
+                "item_id": loc_item["id"] if loc_item else "",
+                "name": loc_item["name"] if loc_item else "客户端汉化补丁（app.asar）",
+                "repo": loc_item["repo"] if loc_item else "",
+                "branch": loc_item.get("branch", "") if loc_item else "",
+                "version": cn_patch["version"] if cn_patch else "",
+                "deployed": localized,
+                "detail": loc_item.get("status_detail", "") if loc_item else "未导入（可在“插件与 GitHub 导入”按需添加）",
+            },
+        }
+
+        updates_count = sum(1 for x in custom_items if x.get("update_available"))
 
         backups: list[dict[str, Any]] = []
         if paths.backups_dir.is_dir():
@@ -234,8 +261,8 @@ class ManagerApi:
                 "logs_dir": str(paths.logs_dir),
             },
             "settings": settings,
-            "builtins": builtins,
             "custom_items": custom_items,
+            "repair_components": repair_components,
             "feeds": feeds,
             "installed_plugins": installed_native,
             "updates_count": updates_count,
@@ -313,18 +340,15 @@ class ManagerApi:
             paths, _, gh = self._make_github_client()
             reg = load_registry(paths)
             custom_ids = {c.get("id") for c in reg.get("custom", [])}
-            results = []
             custom_batch: list[str] = []
             for item_id in chosen:
-                if item_id in ("proxy", "localization"):
-                    results.append(install_or_update_builtin(paths, gh, item_id, force=bool(force), log=self._append_log))
-                elif item_id in custom_ids:
+                if item_id in custom_ids:
                     custom_batch.append(item_id)
                 else:
-                    self._append_log(f"[跳过] 未知插件 ID：{item_id}", "warn")
+                    self._append_log(f"[跳过] 未知组件 ID：{item_id}", "warn")
             if custom_batch:
-                results.extend(update_custom_items_batch(paths, gh, custom_batch, force=bool(force), log=self._append_log))
-            return results
+                return update_custom_items_batch(paths, gh, custom_batch, force=bool(force), log=self._append_log)
+            return []
 
         action_label = "重装" if force else "安装/更新"
         return self._start_task(f"{action_label} {len(chosen)} 个组件", _run)

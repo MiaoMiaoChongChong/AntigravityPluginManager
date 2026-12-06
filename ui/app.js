@@ -187,7 +187,7 @@
     } else if (c.cn_patch) {
       $("#stat-cn-meta").textContent = `本地补丁 v${c.cn_patch.version}，客户端 v${c.version || "?"}`;
     } else {
-      $("#stat-cn-meta").textContent = c.has_clean_backup ? "存在纯净原版备份" : "尚未下载预制汉化包";
+      $("#stat-cn-meta").textContent = c.has_clean_backup ? "存在纯净原版备份" : "未导入汉化补丁（可在插件中心按需添加）";
     }
 
     $("#stat-plugins-count").textContent = String(data.installed_plugins.length);
@@ -221,8 +221,8 @@
       .join("");
 
     renderFeeds(data.feeds);
-    renderBuiltinPlugins(data.builtins);
     renderCustomPlugins(data.custom_items);
+    renderRepairComponents(data.repair_components);
     renderInstalledPlugins(data.installed_plugins);
     renderBackups(data.backups);
     applySettingsToForm(data.settings);
@@ -240,6 +240,8 @@
       skill: "Skill 技能",
       rule: "规则 (.md)",
       script_repo: "脚本仓库",
+      proxy_patch: "客户端代理补丁",
+      localization_patch: "客户端汉化补丁",
     };
     container.innerHTML = feeds
       .map((feed) => {
@@ -248,6 +250,8 @@
             const tagsHtml = (item.tags || [])
               .map((t) => `<span class="badge badge-muted">${esc(t)}</span>`)
               .join("");
+            const kindBadgeClass =
+              item.kind === "proxy_patch" || item.kind === "localization_patch" ? "badge-warn" : "badge-accent";
             const inspectTarget = item.rel_path
               ? `https://github.com/${item.repo}/tree/${item.branch || "main"}/${item.rel_path}`
               : item.repo;
@@ -257,12 +261,12 @@
                 <div class="plugin-info">
                   <div class="plugin-title-line">
                     <span class="plugin-name">${esc(item.name)}</span>
-                    <span class="badge badge-accent">${esc(kindLabels[item.kind] || item.kind)}</span>
+                    <span class="badge ${kindBadgeClass}">${esc(kindLabels[item.kind] || item.kind)}</span>
                     ${tagsHtml}
                   </div>
                   <div class="plugin-desc">${esc(item.description || "无描述")}</div>
                   <div class="plugin-meta">
-                    <span>仓库：<code>${esc(item.repo)}${item.branch ? "@" + esc(item.branch) : ""}</code></span>
+                    <span>仓库：<code>${esc(item.repo)}${item.branch && item.branch !== "releases" ? "@" + esc(item.branch) : ""}</code></span>
                     ${item.author ? `<span>作者：${esc(item.author)}</span>` : ""}
                   </div>
                 </div>
@@ -294,47 +298,54 @@
       .join("");
   }
 
-  function renderBuiltinPlugins(items) {
-    const container = $("#builtin-plugin-list");
-    container.innerHTML = items
-      .map((item) => {
-        const shouldCheck = Boolean(item.update_available || !item.installed);
-        const btnLabel = !item.installed ? "下载" : item.update_available ? "更新" : "重装";
-        const forceFlag = item.installed && !item.update_available ? "1" : "0";
-        const updBadge = item.update_available
-          ? `<span class="badge badge-danger">有更新</span>`
-          : item.installed
-          ? `<span class="badge badge-success">已就绪</span>`
-          : `<span class="badge badge-muted">未下载</span>`;
+  function renderRepairComponents(rc) {
+    const container = $("#repair-options-container");
+    if (!container) return;
+    const items = [
+      {
+        key: "proxy",
+        info: (rc && rc.proxy) || { installed: false, name: "客户端代理补丁（version.dll + config.json）" },
+        fallbackDesc: "尚未导入代理补丁。可在“插件与 GitHub 导入”粘贴代理仓库或导入外部 JSON 清单后勾选安装。",
+        installedDesc: "自动验证可用 SOCKS5 端口并部署代理 DLL，写后校验 SHA256。",
+      },
+      {
+        key: "localization",
+        info: (rc && rc.localization) || { installed: false, name: "客户端汉化补丁（app.asar）" },
+        fallbackDesc: "尚未导入汉化补丁。可在“插件与 GitHub 导入”粘贴汉化仓库或导入外部 JSON 清单后勾选安装。",
+        installedDesc: "自动核对客户端版本；本地补丁不匹配时自动从所导入仓库拉取同版本预制汉化包，无匹配版本时跳过防白屏。",
+      },
+    ];
 
+    container.innerHTML = items
+      .map(({ key, info, fallbackDesc, installedDesc }) => {
+        const installed = Boolean(info.installed);
+        const statusBadge = !installed
+          ? `<span class="badge badge-muted">未导入</span>`
+          : info.deployed
+          ? `<span class="badge badge-success">已部署</span>`
+          : `<span class="badge badge-warn">待部署</span>`;
         return `
-        <div class="plugin-row">
-          <div class="plugin-row-left">
-            <input type="checkbox" class="chk-plugin-item" value="${esc(item.id)}" ${shouldCheck ? "checked" : ""} />
-            <div class="plugin-info">
-              <div class="plugin-title-line">
-                <span class="plugin-name">${esc(item.name)}</span>
-                <span class="badge badge-warn">客户端补丁</span>
-                ${updBadge}
-              </div>
-              <div class="plugin-desc">${esc(item.description)}</div>
-              <div class="plugin-meta">
-                <span>仓库：<code>${esc(item.repo)}</code></span>
-                <span>本地：<code>${esc(item.local_version)}</code></span>
-                ${item.remote_version ? `<span>远端：<code>${esc(item.remote_version)}</code></span>` : ""}
-                <span>状态：${esc(item.detail)}</span>
-              </div>
+        <label class="check-card ${installed ? "" : "disabled"}">
+          <input type="checkbox" class="repair-comp" value="${esc(key)}" ${installed ? "checked" : "disabled"} />
+          <div style="flex:1;min-width:0">
+            <div class="plugin-title-line" style="margin-bottom:4px">
+              <span class="check-title" style="margin-bottom:0">${esc(info.name)}</span>
+              ${statusBadge}
             </div>
+            <div class="check-desc">${esc(installed ? installedDesc : fallbackDesc)}</div>
+            ${
+              installed
+                ? `<div class="plugin-meta" style="margin-top:6px">
+                    <span>来源：<code>${esc(info.repo)}</code></span>
+                    ${info.version ? `<span>版本：<code>${esc(info.version)}</code></span>` : ""}
+                    ${info.detail ? `<span>状态：${esc(info.detail)}</span>` : ""}
+                  </div>`
+                : `<div style="margin-top:8px"><button type="button" class="btn btn-ghost btn-xs btn-jump-plugins">前往导入</button></div>`
+            }
           </div>
-          <div class="plugin-actions">
-            <button class="btn btn-secondary btn-sm btn-install-one" data-id="${esc(item.id)}" data-force="${forceFlag}">${btnLabel}</button>
-          </div>
-        </div>`;
+        </label>`;
       })
       .join("");
-    const allBuiltinsChecked = items.length > 0 && items.every((item) => Boolean(item.update_available || !item.installed));
-    const selAllBuiltin = $("#chk-select-all-builtin");
-    if (selAllBuiltin) selAllBuiltin.checked = allBuiltinsChecked;
   }
 
   function renderCustomPlugins(items) {
@@ -342,7 +353,7 @@
     const selAllCustom = $("#chk-select-all-custom");
     if (!items || !items.length) {
       if (selAllCustom) selAllCustom.checked = false;
-      container.innerHTML = `<div class="empty-state">还没有从 GitHub 或外部清单安装的自定义插件、规则或脚本。在上方输入任意 GitHub 地址点击“解析仓库”即可开始。</div>`;
+      container.innerHTML = `<div class="empty-state">还没有从 GitHub 或外部清单安装的插件、客户端补丁、规则或脚本。在上方输入任意 GitHub 地址点击“解析仓库”，或导入外部 JSON 清单即可按需选择安装。</div>`;
       return;
     }
     const kindLabels = {
@@ -350,15 +361,22 @@
       skill: "Skill 技能",
       rule: "规则预设",
       script_repo: "脚本仓库",
+      proxy_patch: "客户端代理补丁",
+      localization_patch: "客户端汉化补丁",
     };
     container.innerHTML = items
       .map((item) => {
         const shouldCheck = Boolean(item.update_available);
         const btnLabel = item.update_available ? "更新" : "重装";
         const forceFlag = item.update_available ? "0" : "1";
+        const isClientPatch = item.kind === "proxy_patch" || item.kind === "localization_patch";
+        const kindBadgeClass = isClientPatch ? "badge-warn" : "badge-accent";
         const updBadge = item.update_available
-          ? `<span class="badge badge-danger">有新提交</span>`
-          : `<span class="badge badge-success">已同步</span>`;
+          ? `<span class="badge badge-danger">${item.kind === "proxy_patch" ? "有新版本" : "有更新"}</span>`
+          : `<span class="badge badge-success">${isClientPatch ? "已就绪" : "已同步"}</span>`;
+        const localVer = item.local_version || (item.installed_sha || "").slice(0, 7) || "--";
+        const remoteVer = item.remote_version || (item.last_remote_sha || "").slice(0, 7) || "";
+        const repoLabel = item.branch && item.branch !== "releases" ? `${item.repo}@${item.branch}` : item.repo;
         const scriptsHtml =
           item.scripts_detected && item.scripts_detected.length
             ? `<div class="tag-row" style="margin-top:6px">${item.scripts_detected
@@ -377,14 +395,15 @@
             <div class="plugin-info">
               <div class="plugin-title-line">
                 <span class="plugin-name">${esc(item.name)}</span>
-                <span class="badge badge-accent">${esc(kindLabels[item.kind] || item.kind)}</span>
+                <span class="badge ${kindBadgeClass}">${esc(kindLabels[item.kind] || item.kind)}</span>
                 ${updBadge}
               </div>
               <div class="plugin-desc">${esc(item.description || item.install_path)}</div>
               <div class="plugin-meta">
-                <span>仓库：<code>${esc(item.repo)}@${esc(item.branch)}</code></span>
-                <span>本地：<code>${esc((item.installed_sha || "").slice(0, 7) || "--")}</code></span>
-                ${item.last_remote_sha ? `<span>远端：<code>${esc(item.last_remote_sha.slice(0, 7))}</code></span>` : ""}
+                <span>仓库：<code>${esc(repoLabel)}</code></span>
+                <span>本地：<code>${esc(localVer)}</code></span>
+                ${remoteVer ? `<span>远端：<code>${esc(remoteVer)}</code></span>` : ""}
+                ${item.status_detail ? `<span>状态：${esc(item.status_detail)}</span>` : ""}
               </div>
               ${scriptsHtml}
             </div>
@@ -416,6 +435,8 @@
       rule: "规则 (.md)",
       script_repo: "脚本仓库",
       script: "单脚本",
+      proxy_patch: "客户端代理补丁",
+      localization_patch: "客户端汉化补丁",
     };
 
     panel.innerHTML = `
@@ -692,7 +713,7 @@
       const p = plugins.find((x) => x.dir === dirName);
       if (!p) return;
       state.bindTargetDir = p.dir;
-      $("#bind-modal-sub").textContent = `目标插件：${p.display_name}（目录：${p.dir}）。绑定后将显示在“我已安装的 GitHub 插件与脚本”中参与更新检查。`;
+      $("#bind-modal-sub").textContent = `目标插件：${p.display_name}（目录：${p.dir}）。绑定后将显示在“我已安装的插件、补丁与脚本”中参与更新检查。`;
 
       const warn = $("#bind-modal-warn");
       if (p.has_pet_root) {
@@ -779,9 +800,6 @@
 
     // Plugin Center
     $("#btn-check-all-updates").addEventListener("click", async () => handleTaskStart(await api().check_updates(null)));
-    $("#chk-select-all-builtin").addEventListener("change", (e) => {
-      $$("#builtin-plugin-list .chk-plugin-item").forEach((c) => (c.checked = e.target.checked));
-    });
     $("#chk-select-all-custom").addEventListener("change", (e) => {
       $$("#custom-plugin-list .chk-plugin-item").forEach((c) => (c.checked = e.target.checked));
     });
@@ -835,7 +853,9 @@
       const target = e.target.closest("button");
       if (!target) return;
 
-      if (target.classList.contains("btn-install-one")) {
+      if (target.classList.contains("btn-jump-plugins")) {
+        switchTab("plugins");
+      } else if (target.classList.contains("btn-install-one")) {
         const force = target.dataset.force === "1";
         handleTaskStart(await api().install_selected_plugins([target.dataset.id], force));
       } else if (target.classList.contains("btn-install-feed-item")) {
@@ -867,8 +887,8 @@
         }
       } else if (target.classList.contains("btn-uninstall")) {
         const ok = await confirmModal(
-          "确认卸载插件",
-          `确定要卸载 “${target.dataset.name}” 吗？\n\n这只会移除对应外部插件目录，不会修改 Antigravity 内置插件或 config.json。`
+          "确认卸载组件",
+          `确定要卸载 “${target.dataset.name}” 吗？\n\n这只会移除对应外部插件或本地补丁缓存目录，不会修改 Antigravity 自身内置插件或 config.json。`
         );
         if (ok) {
           handleTaskStart(await api().uninstall_plugin(target.dataset.id));
@@ -956,15 +976,24 @@
 
     // Repair tab
     function selectedRepairComponents() {
-      return $$(".repair-comp:checked").map((c) => c.value);
+      return $$(".repair-comp:checked:not(:disabled)").map((c) => c.value);
     }
     $("#btn-repair-check").addEventListener("click", async () => {
+      const comps = selectedRepairComponents();
+      if (!comps.length) {
+        toast("请先在“插件与 GitHub 导入”中按需导入代理或汉化补丁后再执行预检。", "warn");
+        return;
+      }
       handleTaskStart(
-        await api().run_repair(selectedRepairComponents(), false, true, $("#chk-repair-cdp").checked)
+        await api().run_repair(comps, false, true, $("#chk-repair-cdp").checked)
       );
     });
     $("#btn-repair-run").addEventListener("click", async () => {
       const comps = selectedRepairComponents();
+      if (!comps.length) {
+        toast("请先在“插件与 GitHub 导入”中按需导入并勾选至少一个补丁组件。", "warn");
+        return;
+      }
       const updateFirst = $("#chk-repair-update-first").checked;
       const ok = await confirmModal(
         "确认修复并重启 Antigravity",

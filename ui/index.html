@@ -53,7 +53,7 @@
           <button class="btn btn-ghost btn-sm" id="btn-theme-toggle" title="切换明暗主题">切换主题</button>
           <button class="btn btn-ghost btn-sm" id="btn-refresh-all" title="重新扫描本地状态">刷新状态</button>
         </div>
-        <div class="version-line" id="app-version-label">v1.1.0</div>
+        <div class="version-line" id="app-version-label">v1.2.0</div>
       </div>
     </aside>
 
@@ -66,7 +66,7 @@
           <header class="page-header">
             <div>
               <h1>总览面板</h1>
-              <p class="subtitle">通用 Antigravity 外部插件与脚本管理器，内置代理与汉化修复，支持外部 JSON 推荐清单与任意 GitHub 仓库导入。</p>
+              <p class="subtitle">纯净通用的 Antigravity 外部插件与脚本管理器，不内置任何第三方插件；支持外部 JSON 推荐清单与任意 GitHub 仓库按需导入。</p>
             </div>
             <div class="header-actions">
               <button class="btn btn-secondary" id="dash-check-updates">检查全部更新</button>
@@ -117,7 +117,7 @@
               </div>
               <div class="quick-tile" data-jump="repair">
                 <div class="quick-title">客户端更新后一键修复</div>
-                <div class="quick-desc">按需部署代理 DLL 与匹配版本中文汉化，自动备份并重启客户端，保护个人规则不被修改。</div>
+                <div class="quick-desc">按需部署你已自行导入的代理或汉化补丁，自动备份并重启客户端，保护个人规则不被修改。</div>
               </div>
               <div class="quick-tile" data-jump="rules">
                 <div class="quick-title">安全管理 GEMINI.md 规则</div>
@@ -144,7 +144,7 @@
           <header class="page-header">
             <div>
               <h1>插件中心与 GitHub 导入</h1>
-              <p class="subtitle">管理内置代理与汉化补丁，导入外部 JSON 推荐清单，或直接粘贴任意 GitHub 链接解析安装。</p>
+              <p class="subtitle">不内置任何插件。粘贴任意 GitHub 链接解析安装，或导入外部 JSON 推荐清单，统一管理插件、客户端补丁、Skill、规则与脚本。</p>
             </div>
             <div class="header-actions">
               <button class="btn btn-secondary" id="btn-check-all-updates">检查全部更新</button>
@@ -189,25 +189,11 @@
             <div id="feeds-container" class="plugin-list"></div>
           </div>
 
-          <!-- Built-in Core Patches (Proxy & Localization only) -->
+          <!-- Installed GitHub Plugins, Patches & Scripts -->
           <div class="card">
             <div class="card-header">
               <div class="card-title-row">
-                <h2>内置核心客户端补丁（代理 / 汉化）</h2>
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="chk-select-all-builtin" /> 全选
-                </label>
-              </div>
-              <span class="hint">下载更新后，请在“一键修复与重启”页面部署到 Antigravity 客户端生效</span>
-            </div>
-            <div id="builtin-plugin-list" class="plugin-list"></div>
-          </div>
-
-          <!-- Custom Imported GitHub Repos -->
-          <div class="card">
-            <div class="card-header">
-              <div class="card-title-row">
-                <h2>我已安装的 GitHub 插件与脚本</h2>
+                <h2>我已安装的插件、补丁与脚本</h2>
                 <label class="checkbox-inline">
                   <input type="checkbox" id="chk-select-all-custom" /> 全选
                 </label>
@@ -290,7 +276,7 @@
           <header class="page-header">
             <div>
               <h1>一键修复与重启客户端</h1>
-              <p class="subtitle">Antigravity 客户端更新后，按勾选重新部署代理 DLL 与中文汉化。操作前自动备份 <code>app.asar</code>、<code>version.dll</code> 与配置文件，不触碰个人规则。</p>
+              <p class="subtitle">Antigravity 客户端更新后，按勾选重新部署你已导入的代理或汉化补丁（不内置任何补丁，按需在“插件与 GitHub 导入”中添加）。操作前自动备份并保护个人规则。</p>
             </div>
           </header>
 
@@ -298,22 +284,7 @@
             <div class="card-header">
               <h2>选择本次修复部署的组件</h2>
             </div>
-            <div class="repair-options">
-              <label class="check-card">
-                <input type="checkbox" class="repair-comp" value="proxy" checked />
-                <div>
-                  <div class="check-title">代理补丁（version.dll + config.json）</div>
-                  <div class="check-desc">自动验证可用 SOCKS5 端口并部署最新代理 DLL，写后校验 SHA256。</div>
-                </div>
-              </label>
-              <label class="check-card">
-                <input type="checkbox" class="repair-comp" value="localization" checked />
-                <div>
-                  <div class="check-title">中文汉化（app.asar）</div>
-                  <div class="check-desc">自动核对客户端版本；本地补丁版本不匹配时自动从 GitHub 拉取同版本预制汉化包，仅在官方尚未发布对应版本时跳过防白屏。</div>
-                </div>
-              </label>
-            </div>
+            <div id="repair-options-container" class="repair-options"></div>
 
             <div class="repair-flags">
               <label class="checkbox-inline">
@@ -467,7 +438,7 @@
       <div class="bind-form">
         <label class="form-field">
           <span>GitHub 仓库地址（支持 owner/repo、仓库 URL 或 tree 子目录链接）</span>
-          <input type="text" id="bind-repo-input" class="text-input" placeholder="例如：Lumidarin/agy-capsule 或 https://github.com/owner/repo" />
+          <input type="text" id="bind-repo-input" class="text-input" placeholder="例如：owner/repo 或 https://github.com/owner/repo" />
           <small id="bind-prefill-hint" class="hint hidden"></small>
         </label>
         <div class="form-grid">
@@ -477,7 +448,7 @@
           </label>
           <label class="form-field">
             <span>仓内插件子目录（可选，留空表示根目录）</span>
-            <input type="text" id="bind-relpath-input" class="text-input" placeholder="例如：agy-capsule" />
+            <input type="text" id="bind-relpath-input" class="text-input" placeholder="例如：my-plugin" />
           </label>
         </div>
         <label class="checkbox-inline" style="margin-top:4px">

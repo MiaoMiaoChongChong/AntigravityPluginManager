@@ -5,6 +5,28 @@
   "description": "可通过 URL 订阅或本地导入到 Antigravity 外部插件管理器，按需选择安装。",
   "plugins": [
     {
+      "id": "antigravity-proxy",
+      "name": "反重力代理补丁 (antigravity-proxy)",
+      "repo": "yuaotian/antigravity-proxy",
+      "branch": "releases",
+      "target_name": "antigravity-proxy",
+      "kind": "proxy_patch",
+      "author": "yuaotian",
+      "description": "为 Antigravity 客户端注入本地 SOCKS5 代理（version.dll + config.json），自动检测端口并校验 SHA256。",
+      "tags": ["客户端补丁", "代理"]
+    },
+    {
+      "id": "antigravity-chinese-localization",
+      "name": "中文汉化补丁 (Chinese Localization)",
+      "repo": "antigravity-cn-community/Antigravity-Chinese-Localization",
+      "branch": "master",
+      "target_name": "Antigravity-Chinese-Localization",
+      "kind": "localization_patch",
+      "author": "antigravity-cn-community",
+      "description": "自动匹配当前 Antigravity 客户端版本下载预制 app.asar.ready 汉化包，版本不匹配时自动保护防白屏。",
+      "tags": ["客户端补丁", "汉化"]
+    },
+    {
       "id": "agy-capsule",
       "name": "用量 / TPS 底栏胶囊 (agy-capsule)",
       "repo": "Lumidarin/agy-capsule",
